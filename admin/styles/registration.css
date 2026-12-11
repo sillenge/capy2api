@@ -1,0 +1,30 @@
+.browser-notice { padding: 14px 18px; background: var(--surface-alt); border-radius: 10px; margin-bottom: 16px; overflow-wrap: anywhere; }
+#browser-account, #browser-code-form { margin-bottom: 14px; padding: 16px 20px; }
+#browser-account summary { cursor: pointer; font-weight: 600; }
+#browser-account .form-row, #browser-account .muted { margin-top: 12px; }
+#browser-account .form-row label { min-width: 0; }
+#browser-account .browser-controls { margin-top: 12px; }
+#browser-account .demo-choice { margin: 0; }
+#browser-test-form { padding: 20px; }
+#browser-test-fields legend { font-weight: 600; padding: 0; }
+.browser-modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin: 10px 0 18px; }
+.browser-modes label { margin: 0; gap: 12px; border: 1px solid var(--field-border); border-radius: 9px; padding: 14px; font-size: 15px; }
+.browser-modes small { display: block; color: var(--muted); font-weight: 400; margin-top: 2px; }
+.browser-modes input { flex-shrink: 0; }
+.browser-modes label:has(:checked) { background: var(--green-soft); border-color: var(--focus-strong); color: var(--green-text); }
+.browser-modes label:has(:disabled) { cursor: default; opacity: .7; }
+.browser-controls, .browser-log-heading { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
+.browser-controls { align-items: center; justify-content: space-between; }
+.browser-controls + .muted + .browser-controls { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
+.browser-controls + .muted { margin-top: 6px; font-size: 12px; }
+.browser-log-heading { margin: 26px 0 6px; align-items: center; }
+.browser-log-heading h2 { margin-right: auto; }
+#browser-test-status { overflow-wrap: anywhere; }
+#browser-test-status.failed { color: var(--danger); }
+.browser-log { margin: 12px 0 8px; padding: 16px; color: #d6ebdd; background: #15241d; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 45vh; font: 13px/1.85 ui-monospace, monospace; }
+#browser-test-log { min-height: 160px; }
+@media (max-width: 700px) {
+  .browser-modes, #browser-account .form-row { grid-template-columns: 1fr; }
+  #browser-test-form { padding: 14px; }
+  .browser-controls .primary { flex: 1; }
+}

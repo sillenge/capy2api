@@ -1,0 +1,16 @@
+.app-shell { min-height: 100vh; display: grid; grid-template-columns: 216px minmax(0, 1fr); }
+.sidebar { padding: 32px 20px 24px; background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 42px; }
+.sidebar .brand { padding-left: 12px; }
+nav { display: grid; gap: 8px; }
+.nav-item { text-align: left; padding: 11px 16px; border-radius: 8px; color: var(--nav-muted); background: transparent; font-weight: 550; }
+.nav-item:hover { background: var(--surface-hover); }
+.nav-item.active { color: var(--green-text); background: var(--green-soft); }
+.sidebar-bottom { margin-top: auto; padding: 14px 8px 0; border-top: 1px solid var(--border); display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.sidebar-actions { display: grid; gap: 3px; }
+.sidebar-actions button { padding-left: 0; text-align: left; width: fit-content; }
+main { padding: 46px 44px; width: 100%; max-width: 1500px; margin: 0 auto; }
+.page-header { display: flex; justify-content: space-between; align-items: center; gap: 20px; margin-bottom: 30px; }
+.page-header p { margin-top: 5px; }
+.connection-bar { padding: 16px 20px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-alt-strong); display: flex; gap: 20px; align-items: center; margin-bottom: 25px; }
+.connection-bar code { font-size: 13px; overflow-wrap: anywhere; }
+.connection-bar button { margin-left: auto; }

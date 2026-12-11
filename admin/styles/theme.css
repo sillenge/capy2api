@@ -1,0 +1,16 @@
+.theme-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-soft); font-size: 12px; font-weight: 550; white-space: nowrap; }
+.theme-toggle:hover { background: var(--surface-hover); color: var(--text); }
+.theme-toggle:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.theme-icon { width: 16px; height: 16px; flex: 0 0 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+:root[data-theme="dark"] .theme-icon-moon { display: none; }
+:root:not([data-theme="dark"]) .theme-icon-sun { display: none; }
+.sidebar-actions .theme-toggle { justify-content: flex-start; border-color: transparent; background: transparent; color: var(--green); }
+.sidebar-actions .theme-toggle:hover { background: var(--surface-hover); color: var(--text); }
+
+@media (max-width: 700px) {
+  .sidebar-actions .theme-toggle [data-theme-label] { display: none; }
+}
+@media (max-width: 420px) {
+  .auth-card { padding: 26px; }
+  .auth-top .theme-toggle [data-theme-label] { display: none; }
+}

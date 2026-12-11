@@ -1,0 +1,14 @@
+dialog { width: 480px; background: var(--surface); max-width: calc(100vw - 32px); border: 1px solid var(--border); border-radius: 14px; padding: 26px; color: inherit; box-shadow: 0 24px 100px var(--shadow-dialog); }
+dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(3px); }
+.dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+.close-button { background: transparent; padding: 0 3px; font-size: 27px; color: var(--muted-strong); line-height: 1; }
+.dialog-footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
+.entry-fields { margin: 0; padding: 0; min-width: 0; border: 0; }
+.demo-choice { flex-direction: row; align-items: center; cursor: pointer; }
+.demo-choice input { margin: 0; width: 16px; height: 16px; accent-color: var(--green); }
+.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.form-row label { margin: 0; }
+#issued-secret, #import-passwords-text { font-family: monospace; font-size: 13px; }
+#import-passwords-dialog { width: 580px; }
+#import-passwords-download { text-decoration: none; }
+.toast { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); padding: 11px 20px; border-radius: 9px; background: var(--toast-bg); color: white; box-shadow: 0 5px 25px var(--shadow-toast); z-index: 5; }

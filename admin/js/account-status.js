@@ -1,0 +1,30 @@
+import { state } from './state.js';
+import { status } from './ui.js';
+
+export function accountStatus(account) {
+  const detail = account.loginError || account.error || '';
+  if (account.loginStatus === 'failed') return { key: 'failed', label: '登录失败', style: 'off', detail };
+  if (account.loginStatus === 'cancelled') return { key: 'cancelled', label: '登录已取消', style: 'off', detail };
+  if (account.loginStatus === 'logging') return { key: 'logging', label: '登录中', style: 'wait', detail };
+  if (!account.enabled) return { key: 'disabled', label: '已停用', style: 'off', detail };
+  if (account.heartbeat === 'unhealthy') return { key: 'unhealthy', label: '心跳异常 · 暂停调度', style: 'off', detail };
+  if (account.cooldownUntil > Date.now()) return { key: 'cooldown', label: '冷却中', style: 'wait', detail };
+  if (account.ready) return { key: 'ready', label: '可用', style: '', detail };
+  if (account.heartbeat === 'checking') return { key: 'starting', label: '等待心跳', style: 'wait', detail };
+  return { key: 'starting', label: account.error ? '连接中' : '启动中', style: 'wait', detail };
+}
+
+export function filteredAccounts() {
+  return state.accounts.filter((account) => state.accountFilter === 'all' || accountStatus(account).key === state.accountFilter);
+}
+
+export function renderAccountStatus(cell, account, current) {
+  status(cell, current.label, current.style);
+  if (current.detail) {
+    const detail = document.createElement('div');
+    detail.className = 'row-detail';
+    detail.textContent = current.detail;
+    cell.append(detail);
+  }
+  cell.title = [current.detail, account.heartbeatCheckedAt && `最近探测：${new Date(account.heartbeatCheckedAt).toLocaleString()}`].filter(Boolean).join('\n');
+}

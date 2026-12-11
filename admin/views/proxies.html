@@ -1,0 +1,7 @@
+<section id="proxies-panel" aria-label="IP 代理池" hidden>
+  <p class="muted proxy-help">启用的 HTTP、HTTPS 或 SOCKS5 代理会按请求轮换；连接失败时会尝试池内下一个代理。全部停用或未添加代理时，程序直连上游。代理认证信息不会显示在列表中。</p>
+  <div class="table-card"><div class="table-scroll"><table>
+    <thead><tr><th>备注</th><th>地址</th><th>状态 / 最近探测 IP</th><th class="actions-heading">操作</th></tr></thead>
+    <tbody id="proxies-body"></tbody>
+  </table></div><div id="proxies-empty" class="empty" hidden><h2>添加出口代理</h2><p>添加 HTTP(S) 或 SOCKS5 代理，服务会在上游请求间轮换。</p><button id="empty-add-proxy" class="primary" type="button">添加代理</button></div></div>
+</section>

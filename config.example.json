@@ -1,0 +1,15 @@
+{
+  "browserTest": {
+    "enabled": true,
+    "server": "../Ant-Browser/build/bin/ant-browser-server",
+    "chrome": "../Ant-Browser/chrome/chrome"
+  },
+  "port": 8787,
+  "host": "127.0.0.1",
+  "defaultModel": "particle/particle-1",
+  "timeoutMs": 180000,
+  "archive": true,
+  "capabilityHint": true,
+  "strictModel": true,
+  "preferAdsFree": true
+}

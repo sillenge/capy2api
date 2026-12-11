@@ -1,0 +1,46 @@
+<dialog id="account-dialog">
+  <form id="account-form">
+    <div class="dialog-heading"><h2 id="account-title">添加账号</h2><button class="close-button" type="button" data-close="account-dialog" aria-label="关闭">×</button></div>
+    <fieldset id="account-fields" class="entry-fields">
+      <label>账号操作<select id="account-intent"><option value="signup">注册新 Capy 账号</option><option value="signin">登录已有 Capy 账号</option><option value="cookie">导入有效会话 cookie</option></select></label>
+      <label id="login-method-label">邮箱验证方式<select id="login-method"><option value="mailbox">邮箱自动取码</option><option value="saved" id="saved-mailbox-option" hidden>使用已保存的邮箱授权</option><option value="email">手动输入邮箱验证码</option></select></label>
+      <label id="account-directory-label" hidden>从邮箱管理选择（手动验证）<select id="account-directory"></select></label>
+      <label id="email-label">账号邮箱<input id="account-email" type="email" autocomplete="off" placeholder="friend@example.com" maxlength="254" required></label>
+      <label id="signup-password-label">Capy 注册密码<input id="signup-password" type="password" autocomplete="new-password" maxlength="256" aria-describedby="signup-password-hint"></label>
+      <label id="signup-show-label" class="demo-choice"><input id="signup-show" type="checkbox">显示注册密码</label>
+      <p id="signup-password-hint" class="muted">请在提交前保存独立的 Capy 密码，系统不会保存注册密码。不要填写邮箱登录密码。若 Capy 要求人机验证，可在官网完成注册后导入会话。</p>
+      <div id="mailbox-fields"></div>
+      <button id="test-account-mailbox" type="button" class="secondary" hidden>测试当前收信配置</button>
+      <label id="cookie-label" hidden>登录 cookie<textarea id="account-cookie" rows="4" placeholder="__client=…; __client_uat=…" maxlength="32768" spellcheck="false"></textarea></label>
+      <label id="account-name-label">账号备注（可选）<input id="account-name" placeholder="留空自动命名" maxlength="80"></label>
+    </fieldset>
+    <div id="login-progress-panel" class="login-progress-panel" hidden>
+      <p id="login-progress" role="status"></p>
+      <p id="login-mail-scan" class="muted" hidden></p>
+      <details id="login-timeline-details"><summary>完整进度</summary><ol id="login-timeline" class="login-timeline"></ol></details>
+    </div>
+    <div id="login-qr-panel" hidden>
+      <img id="login-qr" alt="验证邮件中的二维码">
+      <p class="muted">请先确认发件人和 Capy 官网地址。管理页不会自动打开二维码里的链接。</p>
+    </div>
+    <label id="code-label" hidden><span id="code-title">邮箱验证码</span><input id="login-code" autocomplete="one-time-code" maxlength="256"></label>
+    <div id="signup-profile" hidden>
+      <label hidden>名字<input data-profile="first_name" autocomplete="given-name" maxlength="128"></label>
+      <label hidden>姓氏<input data-profile="last_name" autocomplete="family-name" maxlength="128"></label>
+      <label hidden>用户名<input data-profile="username" autocomplete="username" maxlength="128"></label>
+    </div>
+    <p id="account-error" class="error" role="alert"></p>
+    <div class="dialog-footer"><button type="button" class="secondary" data-close="account-dialog">取消</button><button id="account-submit" type="submit" class="primary">发送验证码</button></div>
+  </form>
+</dialog>
+
+<dialog id="job-history-dialog" aria-labelledby="job-history-title">
+  <div class="dialog-heading"><h2 id="job-history-title">任务进度</h2><button class="close-button" type="button" data-close="job-history-dialog" aria-label="关闭">×</button></div>
+  <p id="job-history-account" class="muted"></p>
+  <p id="job-history-status" role="status"></p>
+  <p id="job-history-mail-scan" class="muted" hidden></p>
+  <ol id="job-history-steps" class="login-timeline" aria-label="任务时间线"></ol>
+  <details id="job-history-browser" hidden><summary>Ant Browser 访问日志</summary><pre class="browser-log" id="job-history-log" tabindex="0"></pre></details>
+  <p id="job-history-error" class="error" role="alert"></p>
+  <div class="dialog-footer"><button type="button" id="browser-test-cancel" class="secondary" hidden>取消测试</button><button type="button" class="secondary" data-close="job-history-dialog">关闭</button></div>
+</dialog>

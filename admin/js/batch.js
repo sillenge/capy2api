@@ -1,0 +1,102 @@
+import { filteredAccounts } from './account-status.js';
+import { state } from './state.js';
+import { $ } from './ui.js';
+import { api } from './api.js';
+import { refresh } from './overview.js';
+
+const batches = {
+  accounts: { selected: new Set(), busy: false },
+  keys: { selected: new Set(), busy: false },
+};
+
+function batchRows(kind) {
+  return kind === 'accounts' ? filteredAccounts() : state.keys;
+}
+
+export function renderBatchControls(kind) {
+  const { selected, busy } = batches[kind];
+  const boxes = [...$(`${kind}-body`).querySelectorAll('input[data-record-id]')];
+  // Only items still shown in the table can be affected by a batch action.
+  const visible = new Set(boxes.map((box) => box.dataset.recordId));
+  for (const id of selected) if (!visible.has(id)) selected.delete(id);
+  for (const box of boxes) {
+    box.checked = selected.has(box.dataset.recordId);
+    box.disabled = busy;
+  }
+  const all = $(`${kind}-select-all`);
+  all.checked = boxes.length > 0 && selected.size === boxes.length;
+  all.indeterminate = selected.size > 0 && !all.checked;
+  all.disabled = busy || !boxes.length;
+  $(`${kind}-selected`).textContent = `已选 ${selected.size} 项`;
+  for (const button of document.querySelectorAll(`[data-batch="${kind}"]`)) button.disabled = busy || !selected.size;
+}
+
+export function addBatchCheckbox(row, kind, record) {
+  const cell = row.insertCell();
+  cell.className = 'select-cell';
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.dataset.recordId = record.id;
+  box.setAttribute('aria-label', `选择 ${record.name || record.id}`);
+  box.addEventListener('change', () => {
+    const selected = batches[kind].selected;
+    if (box.checked) selected.add(record.id);
+    else selected.delete(record.id);
+    renderBatchControls(kind);
+  });
+  cell.append(box);
+}
+
+async function runBatch(kind, operation) {
+  const batch = batches[kind];
+  const records = batchRows(kind).filter((row) => batch.selected.has(row.id));
+  if (batch.busy || !records.length) return;
+  if (operation === 'delete') {
+    const impact = kind === 'accounts'
+      ? '账号的本地凭据和数据将被删除，绑定的密钥会一并撤销；共享密钥不受影响。'
+      : '密钥将立即失效，且无法恢复。';
+    if (!window.confirm(`确定删除选中的 ${records.length} 项？${impact}`)) return;
+  }
+  if (operation === 'reconnect' && !window.confirm(`确定重连选中的 ${records.length} 个账号？重连会中断这些账号正在处理的请求，不会重新登录。`)) return;
+
+  const session = state.csrf;
+  const message = $(`${kind}-batch-result`);
+  const names = new Map(records.map((row) => [row.id, row.name || row.id]));
+  batch.busy = true;
+  renderBatchControls(kind);
+  message.textContent = '正在提交批量操作…';
+  try {
+    const result = await api(`/${kind}/batch`, { action: operation, ids: records.map((row) => row.id) });
+    if (state.csrf !== session) return;
+    for (const id of result.succeeded) batch.selected.delete(id);
+    const labels = { enable: '已启用', disable: '已停用', delete: '已删除', reconnect: '已提交重连' };
+    const summary = [`${labels[operation]} ${result.succeeded.length} 项，未完成 ${result.failed.length} 项。`];
+    if (result.revokedKeys) summary.push(`同时撤销 ${result.revokedKeys} 把绑定密钥。`);
+    for (const issue of [...result.failed, ...(result.warnings || [])]) summary.push(`${names.get(issue.id)}：${issue.message}`);
+    message.textContent = summary.join('\n');
+    await refresh();
+  } catch (error) {
+    if (state.csrf === session) message.textContent = error.message;
+  } finally {
+    batch.busy = false;
+    renderBatchControls(kind);
+  }
+}
+for (const kind of Object.keys(batches)) {
+  $(`${kind}-select-all`).addEventListener('change', (event) => {
+    const selection = batches[kind].selected;
+    selection.clear();
+    if (event.target.checked) for (const row of batchRows(kind)) selection.add(row.id);
+    renderBatchControls(kind);
+  });
+}
+for (const button of document.querySelectorAll('[data-batch]')) {
+  button.addEventListener('click', () => runBatch(button.dataset.batch, button.dataset.action));
+}
+
+export function resetBatches() {
+  for (const kind of Object.keys(batches)) {
+    batches[kind].selected.clear();
+    $(`${kind}-batch-result`).textContent = '';
+  }
+}

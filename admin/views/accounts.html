@@ -1,0 +1,37 @@
+<section id="accounts-panel" aria-label="账号列表">
+  <div class="accounts-toolbar">
+    <p id="accounts-summary" class="muted"></p>
+    <label class="filter-control">状态
+      <select id="account-status-filter" aria-label="按账号状态筛选">
+        <option value="all">全部状态</option>
+        <option value="ready">可用</option>
+        <option value="logging">登录中</option>
+        <option value="failed">登录失败</option>
+        <option value="cancelled">登录已取消</option>
+        <option value="disabled">已停用</option>
+        <option value="unhealthy">心跳异常</option>
+        <option value="cooldown">冷却中</option>
+        <option value="starting">启动中</option>
+      </select>
+    </label>
+  </div>
+  <div class="batch-toolbar" aria-label="账号批量操作">
+    <span id="accounts-selected" class="muted">已选 0 项</span>
+    <button class="secondary" type="button" data-batch="accounts" data-action="enable" disabled>批量启用</button>
+    <button class="secondary" type="button" data-batch="accounts" data-action="disable" disabled>批量停用</button>
+    <button class="secondary" type="button" data-batch="accounts" data-action="reconnect" disabled>批量重连</button>
+    <button class="secondary batch-delete" type="button" data-batch="accounts" data-action="delete" disabled>批量删除</button>
+  </div>
+  <p id="accounts-batch-result" class="batch-result muted" role="status"></p>
+  <div class="table-card"><div class="table-scroll"><table>
+    <thead><tr><th class="select-cell" scope="col"><input id="accounts-select-all" type="checkbox" aria-label="全选当前显示的账号" disabled></th><th>账号</th><th>状态</th><th>使用中</th><th class="actions-heading">操作</th></tr></thead>
+    <tbody id="accounts-body"></tbody>
+  </table></div><div id="accounts-empty" class="empty" hidden><h2>添加第一个账号</h2><p>输入邮箱并验证登录后，就能为它生成访问密钥。</p><button id="empty-add-account" class="primary" type="button">添加账号</button></div><div id="accounts-filter-empty" class="empty" hidden><h2>没有匹配的账号</h2><p>换一个状态筛选条件试试。</p></div></div>
+  <section id="jobs-panel" class="jobs-panel" hidden aria-label="注册和登录任务">
+    <h2>注册和登录任务</h2>
+    <div class="table-card"><div class="table-scroll"><table>
+      <thead><tr><th>邮箱</th><th>进度</th><th class="actions-heading">操作</th></tr></thead>
+      <tbody id="jobs-body"></tbody>
+    </table></div></div>
+  </section>
+</section>

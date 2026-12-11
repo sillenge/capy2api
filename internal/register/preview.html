@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>本地分步演示 · Ant Browser</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#f1f5f2; color:#193b32; font:15px/1.55 system-ui,sans-serif; min-height:100vh; display:grid; place-items:center }
+  article { width:min(480px,94vw); border-radius:18px; background:white; border:1px solid #d6e3db; padding:26px 32px; box-shadow:0 16px 48px #15372c0c }
+  header,footer { display:flex; justify-content:space-between; align-items:center; gap:10px; font-size:14px }
+  header { color:#237354; font-weight:600 }
+  progress { width:100%; accent-color:#227756; margin:12px 0 18px; height:9px }
+  main { min-height:302px }
+  h1 { margin:0 0 14px; font-size:26px }
+  p,label,footer { color:#526961 }
+  footer { border-top:1px solid #e1e9e4; padding-top:16px; margin-top:12px }
+  input,button { display:block; width:100%; border:1px solid #cedace; padding:9px 14px; color:inherit; font:inherit; border-radius:9px; margin:4px 0 12px }
+  button { background:#216c50; color:white; border:0; font-weight:600; margin-top:16px }
+  button:disabled { background:#e8eeea; color:#687e74 }
+  button.pressed { background:#104133; box-shadow:0 0 0 4px #b4e3cb }
+  #finish { width:auto; margin:0; cursor:pointer; white-space:nowrap }
+  #code { text-align:center; font-size:24px; letter-spacing:.3em }
+  aside { padding:14px; background:#ecf7f0; border-radius:9px; color:#206348 }
+  [hidden] { display:none }
+</style>
+<article>
+  <header>Ant Browser · 本地分步演示<span id="count"></span></header>
+  <progress max="9" value="0"></progress>
+  <main>
+    <section id="home">
+      <h1>模拟首页</h1><p>欢迎来到测试站点。点击 Sign in 进入登录页。</p>
+      <button id="signin">Sign in</button>
+    </section>
+    <section id="login" hidden>
+      <h1>Sign in</h1><label>Email<input readonly placeholder="邮箱地址"></label>
+      <p>还没有账号？</p><button id="signup">Sign up</button>
+    </section>
+    <section id="register" hidden>
+      <h1>Sign up</h1>
+      <label>Email<input id="email" type="email" readonly></label>
+      <label>Password<input id="password" type="password" readonly></label>
+      <button id="next">Continue</button>
+    </section>
+    <section id="verify" hidden>
+      <h1>邮箱验证码</h1>
+      <aside>模拟收件箱 · demo@example.test<br><strong id="inbox">等待模拟邮件…</strong></aside>
+      <p>验证码仅用于本地展示，不会提交。</p>
+      <input id="code" aria-label="模拟验证码" readonly>
+      <button disabled>Continue</button>
+    </section>
+  </main>
+  <footer><span id="status" role="status"></span><button hidden id="finish">结束演示</button></footer>
+</article>
+<script>
+const get = id => document.getElementById(id);
+const progress = document.querySelector('progress');
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function notify(name) {
+  // Report only the step name. No form values leave this page.
+  const res = await fetch(location.pathname, {method:'POST', body:JSON.stringify({name})});
+  if (!res.ok) throw Error();
+  return res.text();
+}
+async function step(name, text) {
+  get('status').textContent = text;
+  progress.value++;
+  get('count').textContent = `${progress.value} / ${progress.max}`;
+  await wait(STEP_DELAY);
+  return notify(name);
+}
+async function advance(button, destination, text) {
+  const control = get(button);
+  control.classList.add('pressed');
+  await wait(STEP_DELAY / 3);
+  control.onclick = () => {
+    control.parentElement.hidden = true;
+    get(destination).hidden = false;
+  };
+  control.click();
+  if (get(destination).hidden) throw Error();
+  await step(button, text);
+}
+async function preview() {
+  await step('home', '已打开模拟首页 · 不连接官网或真实邮箱');
+  await advance('signin', 'login', '点击 Sign in → 登录页');
+  await advance('signup', 'register', '点击 Sign up → 注册页');
+  get('email').value = 'demo@example.test';
+  await step('email', '已填写测试邮箱');
+  get('password').value = crypto.randomUUID();
+  await step('password', '已填写随机测试密码');
+  await advance('next', 'verify', '第一次 Continue → 验证码页');
+  const sample = await step('challenge', '正在请求模拟邮件…');
+  if (!/^\d{6}$/.test(sample)) throw Error();
+  get('inbox').textContent = `收到测试邮件 · 验证码 ${sample}`;
+  await step('inbox', '模拟收件箱已收到邮件');
+  get('code').value = sample;
+  if (get('code').value !== sample || !get('verify').querySelector('button').disabled) throw Error();
+  await step('filled', '已填入验证码，未点击第二次 Continue');
+  if (WINDOW_MODE) {
+    get('finish').hidden = false;
+    get('status').textContent = '已停止，未提交。45 秒后关闭窗口。';
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, 45000);
+      get('finish').onclick = () => { clearTimeout(timer); resolve(); };
+    });
+    get('finish').disabled = true;
+    await notify('review');
+  }
+}
+preview().catch(() => {
+  get('status').textContent = '本地演示中断，请查看步骤日志。';
+  notify('failed').catch(() => {});
+});
+</script></html>

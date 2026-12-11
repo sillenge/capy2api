@@ -1,0 +1,20 @@
+<dialog id="key-dialog">
+  <form id="key-form">
+    <div class="dialog-heading"><h2>生成访问密钥</h2><button class="close-button" type="button" data-close="key-dialog" aria-label="关闭">×</button></div>
+    <label>密钥备注<input id="key-name" placeholder="例如 发给小王" required maxlength="80"></label>
+    <label>使用账号<select id="key-account" required></select></label>
+    <div class="form-row"><label>最大并发<input id="key-concurrency" type="number" min="1" step="1" value="2" required></label><label>每分钟请求数<input id="key-rpm" type="number" min="1" step="1" value="60" required></label></div>
+    <p id="key-error" class="error" role="alert"></p>
+    <div class="dialog-footer"><button type="button" class="secondary" data-close="key-dialog">取消</button><button id="key-submit" type="submit" class="primary">生成密钥</button></div>
+  </form>
+</dialog>
+
+<dialog id="limits-dialog">
+  <form id="limits-form">
+    <div class="dialog-heading"><h2>修改限额</h2><button class="close-button" type="button" data-close="limits-dialog" aria-label="关闭">×</button></div>
+    <p id="limits-key-name" class="muted"></p>
+    <div class="form-row"><label>最大并发<input id="limit-concurrency" type="number" min="1" step="1" required></label><label>每分钟请求数<input id="limit-rpm" type="number" min="1" step="1" required></label></div>
+    <p id="limits-error" class="error" role="alert"></p>
+    <div class="dialog-footer"><button type="button" class="secondary" data-close="limits-dialog">取消</button><button id="limits-submit" type="submit" class="primary">保存限额</button></div>
+  </form>
+</dialog>

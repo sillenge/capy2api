@@ -1,0 +1,16 @@
+#login-qr, #mailbox-test-qr { display: block; width: auto; max-width: min(100%, 260px); max-height: 260px; margin-inline: auto; }
+
+#mailbox-test-config { border: 0; padding: 0; margin: 0; min-width: 0; }
+.mailbox-test-steps { padding-inline-start: 24px; font-size: 0.9rem; overflow-wrap: anywhere; }
+.mailbox-test-steps li + li { margin-top: 3px; }
+
+.jobs-panel td:nth-child(2) .status { margin-bottom: 5px; }
+.job-mail-scan { font-size: 0.8rem; margin: 6px 0 0; }
+.login-progress-panel { margin: 12px 0; overflow-wrap: anywhere; }
+.login-timeline { padding-inline-start: 24px; font-size: 0.88rem; overflow-wrap: anywhere; }
+.login-timeline li + li { margin-top: 8px; }
+.login-timeline time { margin-inline-end: 8px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.login-timeline .status { margin-inline-end: 8px; }
+.login-timeline .muted { margin-top: 2px; }
+
+.jobs-panel td:nth-child(2) .row-detail { max-width: none; }

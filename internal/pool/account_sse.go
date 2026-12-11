@@ -1,0 +1,79 @@
+package pool
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+)
+
+type accountSSE struct {
+	w         http.ResponseWriter
+	id, model string
+	created   int64
+	closed    bool
+}
+
+func newAccountSSE(w http.ResponseWriter, id string, created int64, model string) *accountSSE {
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(200)
+	s := &accountSSE{w: w, id: id, created: created, model: model}
+	s.chunk(map[string]any{"role": "assistant", "content": ""}, "")
+	return s
+}
+
+func (s *accountSSE) chunk(delta map[string]any, finish string) {
+	if s.closed {
+		return
+	}
+	var f any
+	if finish != "" {
+		f = finish
+	}
+	payload := map[string]any{"id": s.id, "object": "chat.completion.chunk", "created": s.created, "model": s.model, "choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": f}}}
+	_, _ = fmt.Fprintf(s.w, "data: %s\n\n", jsonBytes(payload))
+	s.flush()
+}
+
+func (s *accountSSE) ping() {
+	if s.closed {
+		return
+	}
+	_, _ = io.WriteString(s.w, ": ping\n\n")
+	s.flush()
+}
+
+func (s *accountSSE) usage(u tokenUsage) {
+	if s.closed {
+		return
+	}
+	p := map[string]any{"id": s.id, "object": "chat.completion.chunk", "created": s.created, "model": s.model, "choices": []any{}, "usage": u.responseObject()}
+	_, _ = fmt.Fprintf(s.w, "data: %s\n\n", jsonBytes(p))
+}
+
+func (s *accountSSE) done() {
+	if s.closed {
+		return
+	}
+	_, _ = io.WriteString(s.w, "data: [DONE]\n\n")
+	s.closed = true
+	s.flush()
+}
+
+func (s *accountSSE) error(status int, msg string) {
+	if s.closed {
+		return
+	}
+	p := map[string]any{"error": map[string]any{"message": msg, "type": "upstream_error", "code": status, "param": nil}}
+	_, _ = fmt.Fprintf(s.w, "data: %s\n\ndata: [DONE]\n\n", jsonBytes(p))
+	s.closed = true
+}
+
+func (s *accountSSE) flush() {
+	if f, ok := s.w.(http.Flusher); ok {
+		f.Flush()
+	}
+}

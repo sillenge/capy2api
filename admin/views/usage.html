@@ -1,0 +1,31 @@
+<section id="usage-panel" aria-label="使用情况" hidden>
+  <div class="usage-toolbar"><div><h2>最近 24 小时</h2><p class="muted">统计来自实际请求记录；仅展示上游提供的 token 与缓存数据。</p></div><button id="probe-proxies" class="secondary" type="button">探测出口 IP</button></div>
+  <div class="metric-grid">
+    <article class="metric-card"><span>请求数</span><strong id="usage-requests">—</strong></article>
+    <article class="metric-card"><span>成功率</span><strong id="usage-success-rate">—</strong></article>
+    <article class="metric-card"><span>平均响应时间</span><strong id="usage-duration">—</strong></article>
+    <article class="metric-card"><span>输入 / 输出 token</span><strong id="usage-token-totals">—</strong></article>
+    <article class="metric-card"><span>缓存命中 token</span><strong id="usage-cached-tokens">—</strong></article>
+    <article class="metric-card"><span>缓存命中率</span><strong id="usage-cache-rate">—</strong><small id="usage-cache-samples"></small></article>
+    <article class="metric-card"><span>输出速度</span><strong id="usage-token-rate">—</strong><small id="usage-token-rate-samples"></small></article>
+  </div>
+  <p class="muted usage-note">请求路由会列出该次请求内尝试过的代理。出口 IP 是该代理最近一次手动探测结果，不保证与动态代理的每次实际出口完全一致；未提供缓存统计时会显示“未提供”，不会按 0 计算。输出速度和首响应时间为流式首响应块的估算值，并非逐 token 计时。点击出口探测会访问 api.ipify.org；探测不会自动运行。</p>
+  <div class="health-grid">
+    <article class="health-card"><h3>号池健康度</h3><div id="account-pool-health" class="health-value">等待数据</div><p id="account-pool-detail" class="muted"></p></article>
+    <article class="health-card"><h3>IP 代理池健康度</h3><div id="proxy-pool-health" class="health-value">等待数据</div><p id="proxy-pool-detail" class="muted"></p></article>
+  </div>
+  <section class="usage-table-section">
+    <h3>代理出口探测</h3>
+    <div class="table-card"><div class="table-scroll"><table>
+      <thead><tr><th>代理</th><th>状态</th><th>最近探测出口 IP</th><th>探测耗时</th><th>探测时间</th></tr></thead>
+      <tbody id="usage-proxies-body"></tbody>
+    </table></div></div>
+  </section>
+  <section class="usage-table-section">
+    <h3>请求明细</h3>
+    <div class="table-card"><div class="table-scroll"><table>
+      <thead><tr><th>请求时间</th><th>用户 / 密钥备注</th><th>账号</th><th>模型 / 状态</th><th>使用路由 / 最近探测 IP</th><th>响应时间</th><th>首响应块</th><th>输入 / 缓存 / 输出 token</th><th>输出速度</th></tr></thead>
+      <tbody id="usage-requests-body"></tbody>
+    </table><div id="usage-empty" class="empty" hidden><h2>暂无请求记录</h2><p>收到一次对话请求后，使用明细会显示在这里。</p></div></div></div>
+  </section>
+</section>

@@ -1,0 +1,25 @@
+<section id="settings-panel" class="table-card" aria-labelledby="page-title" hidden>
+  <form id="settings-form">
+    <fieldset class="entry-fields" id="settings-fields">
+      <div class="setting-row">
+        <div>
+          <label for="heartbeat-interval">账号心跳间隔（秒）</label>
+          <p id="heartbeat-help" class="muted">建议保留默认的 60 秒。探测失败的账号会暂停接收新请求，恢复后自动回池。</p>
+        </div>
+        <input id="heartbeat-interval" type="number" min="1" max="86400" step="1" value="60" required aria-describedby="heartbeat-help">
+      </div>
+      <div class="setting-row">
+        <div>
+          <label for="developer-mode">开发者模式</label>
+          <p id="developer-help" class="muted">在侧栏显示「注册测试」，在「邮箱管理」内显示「接码测试」。运行注册测试还需在服务端配置 Ant Browser。</p>
+        </div>
+        <input id="developer-mode" type="checkbox" role="switch" aria-describedby="developer-help">
+      </div>
+    </fieldset>
+    <p id="settings-error" class="error" role="alert"></p>
+    <div class="dialog-footer">
+      <button type="button" class="secondary" id="settings-reset">撤销更改</button>
+      <button id="settings-submit" type="submit" class="primary">保存设置</button>
+    </div>
+  </form>
+</section>

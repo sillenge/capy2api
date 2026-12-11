@@ -1,0 +1,238 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { until } from '../gateway-fixture.mjs';
+import { adminScripts } from '../admin-assets.mjs';
+import http from 'node:http';
+
+export async function testAccounts({ test, request, jobUntil, completed, store, mockState, jwt, base, cookie, csrf, listen, legacyStaging }) {
+  let proxyHits = 0;
+  const forwardProxy = http.createServer((req, res) => {
+    proxyHits++;
+    let target;
+    try { target = new URL(req.url); } catch { res.writeHead(400).end(); return; }
+    const headers = { ...req.headers };
+    delete headers['proxy-authorization'];
+    const upstream = http.request(target, { method: req.method, headers }, (response) => {
+      res.writeHead(response.statusCode, response.headers);
+      response.pipe(res);
+    });
+    upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+    req.pipe(upstream);
+  });
+  let account, secondAccount, key;
+  await test('异常请求、未知路由和请求大小校验', async () => {
+    await request('/missing', undefined, { status: 404 });
+    await request('/account-login', {}, { status: 400 });
+    await request('/account-login', { cookie: 'x'.repeat(66000) }, { status: 413 });
+    const response = await fetch(base + '/admin/api/keys', {
+      method: 'POST', headers: { cookie, 'x-capy-admin': '1', 'x-csrf-token': csrf, 'content-type': 'application/json' }, body: '{invalid',
+    });
+    assert.equal(response.status, 400);
+  });
+  let configuredProxy;
+  await test('管理员可安全管理 HTTP 代理，认证信息不会出现在列表或响应中', async () => {
+    const proxyBase = await listen(forwardProxy);
+    const proxyURL = `http://proxy-test-user:proxy-test-secret@${new URL(proxyBase).host}`;
+    const created = await request('/proxies', { name: '本地测试出口', url: proxyURL }, { status: 201 });
+    configuredProxy = created.value;
+    assert.equal(configuredProxy.enabled, true);
+    assert.equal(configuredProxy.scheme, 'http');
+    assert.ok(!JSON.stringify(configuredProxy).includes('proxy-test'));
+    assert.equal(store.readState('', 'proxies').proxies[0].url, proxyURL);
+    assert.equal(fs.existsSync(path.join(store.POOL_DIR, 'proxies.json')), false);
+    const overview = JSON.stringify((await request('/overview')).value);
+    assert.ok(overview.includes('本地测试出口'));
+    assert.ok(!overview.includes('proxy-test-user'));
+    assert.ok(!overview.includes('proxy-test-secret'));
+    await request('/proxies', { name: '无效代理', url: 'ftp://127.0.0.1:21' }, { status: 400 });
+    await request('/proxies', { name: '重复代理', url: proxyURL }, { status: 409 });
+    await request(`/proxies/${configuredProxy.id}/toggle`, { enabled: false });
+    assert.equal((await request('/overview')).value.proxies[0].enabled, false);
+    await request(`/proxies/${configuredProxy.id}/toggle`, { enabled: true });
+  });
+  await test('邮箱验证码登录隔离子进程，错误验证码可重试，账号私密落盘', async () => {
+    const { value: job } = await request('/account-login', { name: '邮箱账号', email: 'friend@example.com' }, { status: 202 });
+    account = job.accountId;
+    const prompt = await jobUntil(job.id, (value) => value.state === 'code');
+    assert.equal(prompt.prompt.strategy, 'email_code');
+    assert.equal(prompt.existing, false);
+    assert.equal(prompt.name, '邮箱账号');
+    assert.equal(prompt.email, 'friend@example.com');
+    const lock = path.join(store.POOL_DIR, `account-${account}.lock`);
+    assert.throws(() => store.acquireLock(lock), /其他进程/);
+    await request(`/jobs/${job.id}/code`, { code: 'wrong' });
+    await jobUntil(job.id, (value) => value.state === 'code' && value.prompt.attempt === 2);
+    await request(`/jobs/${job.id}/code`, { code: '123456' });
+    await completed(job.id);
+    const release = store.acquireLock(lock);
+    release();
+    const directory = store.accountDir(account);
+    assert.equal(store.readState(account, 'auth').email, 'friend@example.com');
+    assert.equal(store.readState(account, 'device').deviceId, 'device-1');
+    for (const file of ['auth.json', 'device.json']) assert.equal(fs.existsSync(path.join(directory, file)), false);
+    assert.equal(store.loadPool().accounts[0].enabled, true);
+    assert.ok(proxyHits > 0, 'login HTTP requests should use the configured IP proxy');
+    assert.ok(!store.rawState(account, 'auth').includes('123456'));
+  });
+  await test('生成账号绑定密钥，统一端口可用，管理列表隐藏凭据和哈希', async () => {
+    const { value } = await request('/keys', { name: '发给小王', accountId: account }, { status: 201 });
+    key = value;
+    assert.equal(store.readState('', 'key-vault').key.length, 64);
+    assert.equal(fs.existsSync(path.join(store.POOL_DIR, 'key-vault.json')), false);
+    assert.ok(!store.rawState('', 'pool').includes(key.secret));
+    assert.equal(store.authenticate(store.loadPool(), key.secret).accountId, account);
+    const overview = JSON.stringify((await request('/overview')).value);
+    for (const secret of [key.secret, 'admin-auth-cookie', 'private-device-token', jwt, '"hash"', '"sealedSecret"']) assert.ok(!overview.includes(secret));
+    assert.ok(overview.includes('发给小王'));
+    await request('/overview', undefined, { status: 401, headers: { cookie: '', authorization: `Bearer ${key.secret}` } });
+  });
+  await test('复制密钥需要管理员与 CSRF；旧密钥无法找回时可删除', async () => {
+    const appScript = await adminScripts(base);
+    assert.doesNotMatch(appScript, /重置密钥|\/rotate/);
+    const route = `/keys/${key.id}/secret`;
+    await request(route, {}, { status: 401, headers: { cookie: '', authorization: `Bearer ${key.secret}` } });
+    await request(route, {}, { status: 403, headers: { 'x-csrf-token': '' } });
+    await request(route, {}, { status: 403, headers: { origin: 'https://example.invalid' } });
+    await request(route, undefined, { status: 404 });
+    assert.equal((await request(route, {})).value.secret, key.secret);
+    const legacy = 'legacy-test-key';
+    store.editPool((pool) => { pool.keys.push({ id: 'legacy', hash: store.hashKey(legacy), enabled: true, group: 'default', maxConcurrency: 2, rpm: 60 }); });
+    assert(store.authenticate(store.loadPool(), legacy));
+    assert.equal((await request('/overview')).value.keys.find((item) => item.id === 'legacy').canCopy, false);
+    await request('/keys/legacy/secret', {}, { status: 409 });
+    await request('/keys/legacy/rotate', {}, { status: 404 });
+    await request('/keys/legacy/delete', {});
+    assert.equal(store.authenticate(store.loadPool(), legacy), null);
+    assert.equal((await request('/overview')).value.keys.some((item) => item.id === 'legacy'), false);
+    await request('/keys/legacy/delete', {}, { status: 404 });
+  });
+  await test('拒绝无效限额和心跳间隔，不改动已保存的配置', async () => {
+    for (const invalid of [0, -1, null, true, '2', 1.5]) {
+      await request(`/keys/${key.id}/limits`, { maxConcurrency: invalid, rpm: 10 }, { status: 400 });
+      await request(`/keys/${key.id}/limits`, { maxConcurrency: 1, rpm: invalid }, { status: 400 });
+      await request('/settings', { heartbeatIntervalSeconds: invalid }, { status: 400 });
+    }
+    await request('/settings', { heartbeatIntervalSeconds: 86401 }, { status: 400 });
+    const view = (await request('/overview')).value;
+    assert.equal(view.settings.heartbeatIntervalSeconds, 60);
+    assert.equal(view.keys.find((item) => item.id === key.id).maxConcurrency, 2);
+  });
+  await test('删除密钥立即撤销访问，可重新生成并停用、启用', async () => {
+    const oldKey = key;
+    await request(`/keys/${oldKey.id}/delete`, {});
+    assert.equal(store.authenticate(store.loadPool(), oldKey.secret), null);
+    assert.equal((await request('/overview')).value.keys.some((item) => item.id === oldKey.id), false);
+    const { value } = await request('/keys', { name: '重新生成的访问密钥', accountId: account, maxConcurrency: oldKey.maxConcurrency, rpm: oldKey.rpm }, { status: 201 });
+    key = value;
+    assert.notEqual(key.id, oldKey.id);
+    assert.notEqual(key.secret, oldKey.secret);
+    assert.ok(store.authenticate(store.loadPool(), key.secret));
+    await request(`/keys/${key.id}/toggle`, { enabled: false });
+    assert.equal(store.authenticate(store.loadPool(), key.secret), null);
+    await request(`/keys/${key.id}/toggle`, { enabled: true });
+    await request(`/accounts/${account}/toggle`, { enabled: false });
+    assert.equal(store.loadPool().accounts[0].enabled, false);
+    await request(`/accounts/${account}/toggle`, { enabled: true });
+  });
+  await test('cookie 导入注册独立设备，支持共享号池密钥', async () => {
+    const { value } = await request('/account-login', { name: '小李的账号', cookie: '__client=friend-cookie' }, { status: 202 });
+    secondAccount = value.accountId;
+    await completed(value.id);
+    assert.notEqual(store.readState(secondAccount, 'device').deviceId, 'device-1');
+    const { value: shared } = await request('/keys', { name: '共享访问', accountId: null, maxConcurrency: 1, rpm: 30 }, { status: 201 });
+    const saved = store.authenticate(store.loadPool(), shared.secret);
+    assert.equal(saved.accountId, null);
+    assert.equal(saved.group, 'default');
+    assert.equal(saved.rpm, 30);
+  });
+  await test('重新登录失败保留原始凭据，账号保持停用以便重新处理', async () => {
+    const before = store.rawState(account, 'auth');
+    mockState.rejectEnroll = true;
+    const { value } = await request('/account-login', { accountId: account, cookie: '__client=relogin-cookie' }, { status: 202 });
+    await until(async () => (await request(`/jobs/${value.id}`)).value.state === 'failed');
+    assert.equal(fs.existsSync(legacyStaging), false);
+    assert.equal(store.rawState(account, 'auth'), before);
+    assert.equal(store.loadPool().accounts.find((item) => item.id === account).enabled, false);
+    mockState.rejectEnroll = false;
+    const { value: retry } = await request('/account-login', { accountId: account, cookie: '__client=relogin-cookie' }, { status: 202 });
+    await completed(retry.id);
+    assert.equal(store.loadPool().accounts.find((item) => item.id === account).enabled, true);
+  });
+  await test('重新登录部分写入失败时回滚凭据，保留停用状态', async () => {
+    const oldAuth = store.rawState(account, 'auth');
+    const { value } = await request('/account-login', { accountId: account, email: 'retry@example.com' }, { status: 202 });
+    await jobUntil(value.id, (job) => job.state === 'code');
+    assert.equal(fs.existsSync(legacyStaging), false, 'an in-flight job must not create credential staging');
+    // Reject the device update after auth has been written in the same transaction.
+    store.execSQL(`CREATE TRIGGER fail_test_device BEFORE UPDATE ON state_documents
+      WHEN OLD.name = 'device' BEGIN SELECT RAISE(ABORT, 'test device update failure'); END;`);
+    try {
+      await request(`/jobs/${value.id}/code`, { code: '123456' });
+      const failed = await until(async () => {
+        const { value: current } = await request(`/jobs/${value.id}`);
+        return current.state === 'failed' && current;
+      });
+      assert.match(failed.message, /无法保存账号凭据/);
+      assert.equal(store.rawState(account, 'auth'), oldAuth);
+      assert.equal(store.loadPool().accounts.find((item) => item.id === account).enabled, false);
+    } finally {
+      store.execSQL('DROP TRIGGER fail_test_device');
+    }
+  });
+  await test('设备身份重复时保留账号，不落盘凭据', async () => {
+    // 将第二个账号的设备作为重复身份，保证当前仍在号池中。
+    const device = store.readState(secondAccount, 'device');
+    store.writeState(secondAccount, 'device', { ...device, deviceId: 'device-1' });
+    mockState.duplicateDevice = true;
+    const before = store.loadPool().accounts.length;
+    let imported;
+    try {
+      const { value } = await request('/account-login', { name: '重复账号', cookie: '__client=duplicate' }, { status: 202 });
+      imported = value.accountId;
+      assert.equal(store.loadPool().accounts.length, before + 1, '登录开始前账号应先进入号池');
+      assert.equal(store.loadPool().accounts.find((item) => item.id === imported).loginStatus, 'logging');
+      await until(async () => (await request(`/jobs/${value.id}`)).value.state === 'failed');
+      assert.equal(fs.existsSync(legacyStaging), false);
+      const row = store.loadPool().accounts.find((item) => item.id === imported);
+      assert.equal(store.loadPool().accounts.length, before + 1);
+      assert.equal(row.enabled, false);
+      assert.equal(row.loginStatus, 'failed');
+      assert.match(row.loginError, /设备已经由账号/);
+      assert.equal(store.readState(imported, 'auth'), null);
+      assert.equal(store.readState(imported, 'device'), null);
+    } finally {
+      mockState.duplicateDevice = false;
+      store.writeState(secondAccount, 'device', device);
+      if (imported) {
+        store.editPool((pool) => { pool.accounts = pool.accounts.filter((item) => item.id !== imported); });
+        fs.rmSync(store.accountDir(imported), { recursive: true, force: true });
+      }
+    }
+  });
+  await test('取消邮箱登录终止子进程后释放锁，账号保留为已取消状态', async () => {
+    const before = store.loadPool().accounts.length;
+    let imported;
+    try {
+      const { value } = await request('/account-login', { name: '待取消', email: 'cancel@example.com' }, { status: 202 });
+      imported = value.accountId;
+      assert.equal(store.loadPool().accounts.length, before + 1);
+      await jobUntil(value.id, (job) => job.state === 'code');
+      await request(`/jobs/${value.id}/cancel`, {});
+      assert.equal((await request(`/jobs/${value.id}`)).value.state, 'cancelled');
+      assert.equal(fs.existsSync(legacyStaging), false);
+      const release = store.acquireLock(path.join(store.POOL_DIR, `account-${value.accountId}.lock`));
+      release();
+      const row = store.loadPool().accounts.find((item) => item.id === imported);
+      assert.equal(row.loginStatus, 'cancelled');
+      assert.equal(row.enabled, false);
+    } finally {
+      if (imported) {
+        store.editPool((pool) => { pool.accounts = pool.accounts.filter((item) => item.id !== imported); });
+        fs.rmSync(store.accountDir(imported), { recursive: true, force: true });
+      }
+    }
+    assert.equal(store.loadPool().accounts.length, before);
+  });
+  return { account, secondAccount, key };
+}

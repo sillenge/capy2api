@@ -1,0 +1,15 @@
+{{template "colors.css"}}
+{{template "base.css"}}
+{{template "layout.css"}}
+{{template "tables.css"}}
+{{template "dialogs.css"}}
+{{template "responsive.css"}}
+{{template "proxies.css"}}
+{{template "usage.css"}}
+{{template "theme.css"}}
+{{template "batch.css"}}
+{{template "jobs.css"}}
+{{template "settings.css"}}
+{{template "messages.css"}}
+{{template "registration.css"}}
+{{template "mailbox.css"}}

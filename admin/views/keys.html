@@ -1,0 +1,13 @@
+<section id="keys-panel" aria-label="访问密钥列表" hidden>
+  <div class="batch-toolbar" aria-label="密钥批量操作">
+    <span id="keys-selected" class="muted">已选 0 项</span>
+    <button class="secondary" type="button" data-batch="keys" data-action="enable" disabled>批量启用</button>
+    <button class="secondary" type="button" data-batch="keys" data-action="disable" disabled>批量停用</button>
+    <button class="secondary batch-delete" type="button" data-batch="keys" data-action="delete" disabled>批量删除</button>
+  </div>
+  <p id="keys-batch-result" class="batch-result muted" role="status"></p>
+  <div class="table-card"><div class="table-scroll"><table>
+    <thead><tr><th class="select-cell" scope="col"><input id="keys-select-all" type="checkbox" aria-label="全选访问密钥" disabled></th><th>密钥备注</th><th>使用账号</th><th>状态</th><th>限额</th><th class="actions-heading">操作</th></tr></thead>
+    <tbody id="keys-body"></tbody>
+  </table></div><div id="keys-empty" class="empty" hidden><h2>生成一把密钥</h2><p>选择账号，填写朋友的名字，然后复制连接信息发给他。</p><button id="empty-add-key" class="primary" type="button">生成密钥</button></div></div>
+</section>

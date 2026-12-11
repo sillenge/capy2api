@@ -1,0 +1,15 @@
+.accounts-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 12px; }
+.accounts-toolbar p { margin: 0; font-size: 13px; }
+.filter-control { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.filter-control select { min-width: 132px; padding: 8px 30px 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+@media (max-width: 700px) { .accounts-toolbar { align-items: flex-start; flex-direction: column; gap: 9px; } .filter-control { width: 100%; justify-content: space-between; } .filter-control select { flex: 1; max-width: 220px; } }
+
+.batch-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.batch-toolbar > span { font-size: 13px; margin-right: 6px; }
+.batch-toolbar button { padding: 6px 10px; font-size: 13px; }
+.batch-delete { color: var(--danger); }
+.batch-result { margin: 0 0 12px; font-size: 13px; white-space: pre-line; overflow-wrap: anywhere; }
+.batch-result:empty { margin: 0; }
+.select-cell { width: 1%; padding-inline: 14px 4px; text-align: center; }
+.select-cell input { margin: 0; width: 16px; height: 16px; vertical-align: middle; accent-color: var(--green); cursor: pointer; }
+.select-cell input:disabled { cursor: default; }

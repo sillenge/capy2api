@@ -1,0 +1,43 @@
+#mailbox-panel { display: grid; grid-template-columns: minmax(258px, 28%) minmax(0, 1fr); max-width: none; padding: 0; }
+#mail-accounts { padding: 18px 14px; background: var(--surface-alt); border-right: 1px solid var(--border); }
+#mail-accounts h2 { margin-bottom: 16px; }
+#mail-import-dialog { width: 600px; }
+#mail-import-dialog .dialog-footer { flex-wrap: wrap; }
+#mail-addresses { font: 13px/1.6 ui-monospace, monospace; }
+#mail-import-result { margin: 12px 0; font-size: 13px; overflow-wrap: anywhere; }
+.mail-selection, #mail-bulk label, .mail-choice { display: flex; align-items: center; gap: 8px; }
+#mail-bulk { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
+.mail-selection { grid-column: 1 / -1; justify-content: space-between; flex-wrap: wrap; }
+#mail-status-filter { width: 116px; padding: 6px; font-size: 13px; }
+#mail-checked-count { font-variant-numeric: tabular-nums; color: var(--muted-strong); }
+#mail-bulk label { flex-direction: row; margin: 0; white-space: nowrap; }
+#mail-bulk button { padding: 7px 2px; border: 1px solid var(--border); }
+#mail-accounts input[type=checkbox] { width: 16px; height: 16px; margin: 0; flex: none; }
+.mail-choice button { min-width: 0; }
+#mail-force-option { flex-direction: row; align-items: center; margin: 6px 0 10px; }
+.mail-choice { flex-wrap: wrap; }
+.mail-choice .nav-item { flex: 1; }
+#mail-account-list .mail-retry { margin-left: 24px; padding: 2px 12px 6px; text-align: left; }
+#mail-account-list .failed, #mail-account-list .notice { display: block; margin-top: 4px; }
+#mail-account-list .failed { color: var(--danger); }
+.mail-auth-status { font-size: 13px; color: var(--text-soft); white-space: nowrap; }
+#mail-account-list { max-height: 55dvh; overflow-y: auto; }
+#mail-account-list button { width: 100%; padding: 12px; margin-bottom: 4px; overflow-wrap: anywhere; }
+#mail-account-list small { display: block; color: var(--muted-strong); margin-top: 4px; }
+#mail-workspace { padding: clamp(14px, 2vw, 24px); }
+#mail-views .nav-item { flex: none; padding-inline: clamp(8px, 2vw, 16px); }
+#mail-views { display: flex; overflow-x: auto; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 18px; }
+#mail-current { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+#mail-current-title { margin: 0; min-width: 0; }
+#mail-remove { margin-left: auto; }
+#mail-login-prompt { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px; background: var(--surface-alt); border-radius: 8px; }
+#mail-workspace, #mail-detail { min-width: 0; overflow-wrap: anywhere; }
+#mail-body { white-space: pre-wrap; line-height: 1.7; max-height: 52dvh; overflow: auto; margin: 15px 0; }
+#mail-detail h2 { margin: 12px 0; }
+.mail-subject { width: 100%; background: transparent; padding: 0; text-align: left; color: var(--text); overflow-wrap: anywhere; }
+.mail-subject:hover .row-name { color: var(--green-text); text-decoration: underline; }
+@media (max-width: 920px) {
+  #mailbox-panel { grid-template-columns: minmax(0, 1fr); }
+  #mail-accounts { border-right: 0; border-bottom: 1px solid var(--border); }
+  #mail-account-list { max-height: 22dvh; }
+}

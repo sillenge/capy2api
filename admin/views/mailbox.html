@@ -1,0 +1,79 @@
+<section id="mailbox-panel" class="table-card" aria-labelledby="page-title" hidden>
+  <aside id="mail-accounts" aria-label="收信邮箱">
+    <h2>邮箱列表 <span class="muted" id="mail-total"></span></h2>
+    <button type="button" class="primary full" id="mail-import-open" aria-haspopup="dialog">批量导入邮箱</button>
+    <p id="mail-import-result" class="muted" role="status"></p>
+    <div id="mail-bulk">
+      <div class="mail-selection">
+        <label><input type="checkbox" id="mail-all"> 全选 <span id="mail-checked-count">0</span></label>
+        <select id="mail-status-filter" aria-label="筛选邮箱状态" aria-controls="mail-account-list">
+          <option value="">全部状态</option>
+        </select>
+      </div>
+      <button type="button" class="text-button" id="mail-login-checked" title="自动恢复已有授权，其余邮箱依次登录，可跳过" disabled>批量登录</button>
+      <button type="button" class="text-button" id="mail-login-stop" hidden>停止登录</button>
+      <button type="button" class="text-button danger" id="mail-remove-checked" disabled>批量移除</button>
+    </div>
+    <label id="mail-force-option" hidden><input type="checkbox" id="mail-force"> 包含失败邮箱（重试登录）</label>
+    <p id="mail-filter-empty" class="muted" role="status" hidden>没有符合该状态的邮箱</p>
+    <div id="mail-account-list"></div>
+    <button type="button" class="text-button" id="mail-new">＋ 添加其他邮箱</button>
+  </aside>
+  <div id="mail-workspace">
+    <div id="mail-views" role="group" aria-label="邮箱功能">
+      <button type="button" class="nav-item active" aria-pressed="true" id="mail-inbox-button">收件箱</button>
+      <button type="button" class="nav-item" aria-pressed="false" id="mail-info-button">邮箱信息</button>
+      <button type="button" class="nav-item" aria-pressed="false" id="mailbox-test-button" hidden>接码测试</button>
+    </div>
+    <div id="mail-current" hidden>
+      <h2 id="mail-current-title"></h2>
+      <span class="mail-auth-status" id="mail-current-status" role="status"></span>
+      <button class="text-button danger" id="mail-remove" type="button">移出列表</button>
+    </div>
+    <form id="mailbox-test-form" hidden>
+      <div id="mailbox-connection">
+        <div id="mail-login-prompt" hidden>
+          <span id="mail-login-step" role="status"></span>
+          <button type="button" class="secondary" id="mail-login-skip">跳过此邮箱</button>
+        </div>
+        <p class="muted" id="mail-connection-help"><span id="mail-connection-intro"></span>iCloud 请使用 Apple App 专用密码；Outlook / Hotmail 需要刷新 OAuth2 授权，建议使用测试邮箱的令牌。</p>
+        <button type="button" class="primary" id="mail-connect-saved" hidden>使用已保存的令牌连接 Outlook</button>
+        <fieldset id="mailbox-test-config">
+          <label>目标收件地址<input id="mailbox-test-email" type="email" autocomplete="off" required maxlength="254" placeholder="例如 test@icloud.com"></label>
+          <div id="mailbox-test-fields"></div>
+          <label id="mailbox-mode-label">测试方式<select id="mailbox-test-mode"><option value="connect">仅测试连接、认证和文件夹</option><option value="wait">等待新邮件并识别验证码或二维码</option></select></label>
+        </fieldset>
+        <p id="mailbox-test-status" class="muted" role="status"></p>
+        <p id="mailbox-test-send-hint" class="muted" hidden>请从另一个邮箱给目标地址发送新邮件，主题填 <code>Capy 测试验证码</code>，正文写 <code>验证码：123456</code>；若只测二维码，正文不写数字，附上 PNG 或 JPEG 二维码图片。只检查此刻之后到达的邮件，最多等待约两分钟。</p>
+        <ol id="mailbox-test-steps" class="mailbox-test-steps" aria-label="测试阶段" hidden></ol>
+        <p id="mailbox-test-scan" class="muted" hidden></p>
+        <div id="mailbox-test-result" hidden>
+          <p id="mailbox-test-code-label" hidden>识别到的验证码：<code id="mailbox-test-code"></code></p>
+          <div id="mailbox-test-qr-panel" hidden><img id="mailbox-test-qr" alt="测试邮件中的二维码"><p class="muted">仅预览二维码，不会打开其中的链接。</p></div>
+        </div>
+        <p id="mailbox-test-error" class="error" role="alert"></p>
+        <div class="dialog-footer">
+          <button id="mailbox-test-stop" type="button" class="secondary" hidden>停止测试</button>
+          <button id="mailbox-test-submit" type="submit" class="primary">开始测试</button>
+        </div>
+      </div>
+    </form>
+    <section id="mail-index" hidden>
+      <button id="mail-index-refresh" type="button" class="primary" hidden>刷新邮件</button>
+      <button id="mail-index-config" type="button" class="secondary">前往邮箱信息</button>
+      <p id="mail-index-feedback" class="muted" role="status" hidden></p>
+      <p class="muted">每个文件夹最近 50 封，点击主题查看正文。刷新网页后需重新加载邮件，星标和归档仅在当前页面有效。</p>
+      <div class="form-row">
+        <label>搜索邮件<input type="search" id="mail-index-search" placeholder="主题或发件人" autocomplete="off"></label>
+        <label>筛选<select id="mail-index-filter"><option value="inbox">未归档</option><option value="unread">未读</option><option value="star">星标</option><option value="archive">已归档</option><option value="all">全部</option></select></label>
+      </div>
+      <p class="muted" id="mail-index-count" role="status"></p>
+      <article id="mail-detail" hidden>
+        <button type="button" class="text-button" id="mail-close">← 返回列表</button>
+        <h2 id="mail-subject"></h2><p id="mail-sender" class="muted"></p>
+        <div id="mail-body" role="status"></div>
+      </article>
+      <div id="mail-index-rows"></div>
+    </section>
+  </div>
+</section>

@@ -1,0 +1,30 @@
+# ---- 凭据与本地状态（敏感，绝不提交）----
+data/
+auth.json
+key-vault.json
+mailbox.key
+device.json
+config.json
+*.sqlite3
+*.sqlite3-*
+.env
+.env.*
+
+# ---- 依赖与构建产物 ----
+node_modules/
+dist/
+*.zip
+*.7z
+*.tgz
+
+# ---- 日志与临时文件 ----
+*.log
+logs/
+tmp/
+.tmp/
+.DS_Store
+*.swp
+
+# Go build outputs
+/test/__pycache__/
+/bin/

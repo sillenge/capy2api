@@ -1,0 +1,19 @@
+<aside class="sidebar">
+  <a class="brand" href="/admin">Capy<span>Proxy</span></a>
+  <nav aria-label="管理导航">
+    <button class="nav-item active" data-tab="accounts" type="button">账号</button>
+    <button class="nav-item" data-tab="registration" type="button" hidden>注册测试</button>
+    <button class="nav-item" id="mail-index-button" data-tab="mail-index" type="button">邮箱管理</button>
+    <button class="nav-item" data-tab="keys" type="button">访问密钥</button>
+    <button class="nav-item" data-tab="usage" type="button">使用情况</button>
+    <button class="nav-item" data-tab="proxies" type="button">IP 代理池</button>
+    <button class="nav-item" id="settings-button" data-tab="settings" type="button">设置</button>
+  </nav>
+  <div class="sidebar-bottom">
+    <span>管理员</span>
+    <div class="sidebar-actions">
+      {{template "theme-toggle.html"}}
+      <button id="logout" class="text-button" type="button">退出登录</button>
+    </div>
+  </div>
+</aside>

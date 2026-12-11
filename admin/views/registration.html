@@ -1,0 +1,57 @@
+<section id="registration-panel" aria-label="注册测试" hidden>
+  <p class="browser-notice" id="browser-test-disabled" hidden>注册测试尚未启用。请在服务配置中设置 <code>browserTest.enabled</code> 为 <code>true</code>，指定 Ant Browser 服务程序和 Chrome 路径后重启。</p>
+  <details id="browser-account" class="table-card">
+    <summary>准备官网注册测试账号</summary>
+    <form id="browser-account-form" autocomplete="off">
+      <p class="muted">列出邮箱管理中已连接的邮箱。首次登录失败或取消不影响选择，已入池的账号不能重复注册。等待回复时，管理页会检查该邮箱是否有新邮件，不读取内容。<button id="browser-account-manage" class="text-button" type="button">前往邮箱管理</button></p>
+      <div class="form-row">
+        <label>测试邮箱<select id="browser-account-source" required disabled></select></label>
+        <label>独立注册密码<input id="browser-account-password" type="password" autocomplete="new-password" maxlength="256" placeholder="留空生成 16 位密码，请勿使用邮箱密码"></label>
+      </div>
+      <p id="browser-account-error" class="error" role="alert"></p>
+      <p id="browser-account-ready" class="muted" role="status" hidden>请先保存密码。启动注册测试、收起此栏或离开本页后会清空账号和密码。</p>
+      <div class="browser-controls">
+        <label class="demo-choice"><input id="browser-account-show" type="checkbox">显示注册密码</label>
+        <button type="submit" id="browser-account-add" class="primary" disabled>确认测试账号</button>
+        <button type="button" id="browser-account-clear" class="secondary" hidden>清空账号</button>
+      </div>
+    </form>
+  </details>
+  <form id="browser-test-form" class="table-card">
+    <fieldset class="entry-fields" id="browser-test-fields" disabled>
+      <legend>运行模式</legend>
+      <div class="browser-modes">
+        <label class="demo-choice"><input name="mode" type="radio" id="browser-mode-window" value="window"><span>可视化窗口<small id="browser-window-hint">在服务主机的 Ant Browser 窗口中查看测试过程。</small></span></label>
+        <label class="demo-choice"><input name="mode" type="radio" id="browser-mode-cli" value="cli" checked><span>命令行模式<small>无头运行，日志同步显示在下方和服务终端。</small></span></label>
+      </div>
+      <div class="browser-controls">
+        <p>官网注册：直达 Sign up → 填写邮箱和密码 → Continue → 离线填入测试码</p>
+        <button class="primary" id="browser-signup-submit" type="button" disabled>开始官网注册测试</button>
+      </div>
+      <p class="muted">请先在上方选择并确认测试邮箱。此操作会向官网提交一次注册表单，可能触发真实邮件。出现验证码输入框后会用已授权邮箱查收本次验证码，并在下方日志区临时显示。仍需手动回复六位测试数字，离线填入后停止，不再点击 Continue 或导入账号。窗口模式最多保留 45 秒。</p>
+      <div class="browser-controls">
+        <p>本地演示：模拟首页 → Sign in → Sign up → 填写邮箱和密码 → Continue → 模拟收信</p>
+        <button class="primary" id="browser-preview-submit" type="submit">演示到验证码填入</button>
+      </div>
+      <p class="muted">仅使用本地测试页和模拟收件箱。填入验证码后停止，不点击第二次 Continue。窗口保留 45 秒，可点「结束演示」提前关闭。</p>
+    </fieldset>
+    <p id="browser-test-error" class="error" role="alert"></p>
+  </form>
+  <form id="browser-code-form" class="table-card" autocomplete="off" hidden>
+    <div class="browser-controls">
+      <label>主进程回复测试码<input id="browser-code" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="六位数字" required></label>
+      <button type="submit" class="primary" id="browser-code-send">回复并离线填入</button>
+    </div>
+    <p class="muted">请使用六位测试数字，不要输入真实验证码。测试码将写入离线标签页的验证码框，页面脚本仍可读取输入内容。</p>
+    <p class="error" role="alert" id="browser-code-error"></p>
+  </form>
+  <div class="browser-log-heading">
+    <h2>Ant Browser 访问日志</h2>
+    <button type="button" id="browser-test-history" class="text-button" hidden>步骤详情</button>
+    <button type="button" id="browser-test-stop" class="secondary" hidden>取消测试</button>
+  </div>
+  <p id="browser-test-status" role="status" class="muted"></p>
+  <pre id="browser-test-log" class="browser-log" tabindex="0" aria-label="本次测试访问日志">等待启动测试…</pre>
+  <p id="browser-mail-notice" class="browser-log" role="status" hidden></p>
+  <p class="muted">历史日志仅记录测试步骤、邮箱诊断和本地访问结果，不记录表单内容、验证码或 Cookie。切换页面不会中止测试，记录保留 10 分钟。</p>
+</section>

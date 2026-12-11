@@ -1,0 +1,32 @@
+<dialog id="mail-import-dialog" aria-labelledby="mail-import-title">
+  <div class="dialog-heading"><h2 id="mail-import-title">批量导入邮箱</h2><button class="close-button" type="button" data-close="mail-import-dialog" aria-label="关闭">×</button></div>
+  <form id="mail-import-form" autocomplete="off">
+    <p class="muted">每行一个邮箱，可指定类型：outlook、icloud、gmail、qq、163、126。Outlook 可附带 Client ID 和 Refresh Token。</p>
+    <label>邮箱列表<textarea id="mail-addresses" rows="8" required autofocus spellcheck="false" placeholder="name@example.com&#10;name@icloud.com - icloud&#10;name@outlook.com----省略----Client ID----Refresh Token"></textarea></label>
+    <p class="muted">支持四列格式：邮箱----省略----Client ID----Refresh Token。第 2 列忽略。地址、类型、Client ID 和 Refresh Token 在服务端加密保存，重新登录后恢复列表，不自动连接。重新导入同一邮箱并提供新令牌可更新授权。</p>
+    <p id="mail-import-error" class="error" role="alert"></p>
+    <div class="dialog-footer"><button type="button" class="secondary" data-close="mail-import-dialog">取消</button><button type="submit" class="primary" id="mail-import-list">导入邮箱</button></div>
+  </form>
+</dialog>
+
+<dialog id="mailbox-test-dialog" aria-labelledby="mailbox-test-title">
+  <div class="dialog-heading"><h2 id="mailbox-test-title">邮箱接码测试</h2><button class="close-button" type="button" data-close="mailbox-test-dialog" aria-label="关闭">×</button></div>
+</dialog>
+
+<template id="mailbox-template">
+  <label>邮箱类型<select data-field="provider"><option value="auto">按邮箱地址识别</option><option value="qq">QQ / Foxmail</option><option value="163">网易 163</option><option value="126">网易 126</option><option value="gmail">Gmail</option><option value="icloud">iCloud 邮箱</option><option value="outlook">Outlook / Hotmail</option><option value="custom">自定义 IMAP</option></select></label>
+  <label data-single>认证方式<select data-field="auth"><option value="password">邮箱密码 / IMAP 授权码</option><option value="oauth2">Microsoft OAuth2 刷新令牌</option></select></label>
+  <label data-password data-single>邮箱密码或授权码<input data-field="password" type="password" autocomplete="new-password" maxlength="4096"></label>
+  <div data-oauth hidden>
+    <label>Client ID<input data-field="clientId" autocomplete="off" maxlength="200"></label>
+    <label>Refresh Token<textarea data-field="refreshToken" rows="3" autocomplete="off" spellcheck="false" maxlength="16384"></textarea></label>
+    <label>Client Secret（应用需要时填写）<input data-field="clientSecret" type="password" autocomplete="new-password" maxlength="4096"></label>
+  </div>
+  <p data-save-hint data-single class="muted">程序会保存邮箱授权供重新登录使用。QQ、163、Gmail 等邮箱可能需要开启 IMAP 并使用授权码或应用专用密码。iCloud 邮箱请使用 Apple App 专用密码，而非 Apple 账户密码。</p>
+  <details data-imap-settings><summary>IMAP 服务器和收信文件夹</summary>
+    <label data-single>收信邮箱（留空使用账号邮箱）<input data-field="user" autocomplete="off" type="email" maxlength="254"></label>
+    <div class="form-row"><label>IMAP 服务器<input data-field="host" placeholder="自动识别，可手动覆盖" maxlength="253"></label><label>TLS 端口<input data-field="port" type="number" value="993" min="1" max="65535"></label></div>
+    <label>文件夹（英文逗号分隔）<input data-field="folders" value="INBOX" placeholder="INBOX,Junk"></label>
+    <label data-tenant hidden>Microsoft 租户<input data-field="tenant" value="common" maxlength="200"></label>
+  </details>
+</template>

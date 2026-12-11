@@ -1,0 +1,10 @@
+<dialog id="proxy-dialog">
+  <form id="proxy-form">
+    <div class="dialog-heading"><h2>添加 IP 代理</h2><button class="close-button" type="button" data-close="proxy-dialog" aria-label="关闭">×</button></div>
+    <label>代理备注<input id="proxy-name" autocomplete="off" maxlength="80" placeholder="例如 东京节点 1" required></label>
+    <label>代理地址<input id="proxy-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="socks5://user:password@127.0.0.1:1080" maxlength="2048" required></label>
+    <p class="muted">支持 http://、https://、socks5:// 和 socks5h://，地址必须包含端口。带认证信息的完整地址只会保存在服务端数据目录。</p>
+    <p id="proxy-error" class="error" role="alert"></p>
+    <div class="dialog-footer"><button type="button" class="secondary" data-close="proxy-dialog">取消</button><button id="proxy-submit" type="submit" class="primary">添加代理</button></div>
+  </form>
+</dialog>

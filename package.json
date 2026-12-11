@@ -1,0 +1,41 @@
+{
+  "name": "capy-relay",
+  "version": "2.1.0",
+  "description": "在 Linux 上用 Go 管理共享 Capy 号池并提供 OpenAI 兼容端点",
+  "license": "MIT",
+  "keywords": [
+    "openai",
+    "openai-compatible",
+    "function-calling",
+    "tool-calls",
+    "llm",
+    "local-first",
+    "relay",
+    "capy"
+  ],
+  "files": [
+    "start.sh",
+    "build.sh",
+    "models.json",
+    "config.example.json",
+    "README.md",
+    "LICENSE",
+    "admin/",
+    "cmd/",
+    "internal/",
+    "go.mod",
+    "go.sum"
+  ],
+  "scripts": {
+    "build": "./build.sh",
+    "test": "./build.sh && go test -race ./... && go vet ./... && python3 test/test-linux.py && node test/test-pool.mjs && node test/test-admin.mjs",
+    "test:go": "go test -race ./...",
+    "test:linux": "python3 test/test-linux.py",
+    "test:pool": "node test/test-pool.mjs",
+    "test:preview": "./build.sh && node test/test-import-preview.mjs",
+    "test:admin": "node test/test-admin.mjs"
+  },
+  "devDependencies": {
+    "ws": "^8.23.0"
+  }
+}

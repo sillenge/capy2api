@@ -1,0 +1,4 @@
+#mail-index > .muted { margin-top: 12px; }
+#mail-index-rows { max-height: 46dvh; overflow: auto; }
+.mail-index-row { padding: 12px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.mail-index-row .row-detail { white-space: normal; max-width: none; }
