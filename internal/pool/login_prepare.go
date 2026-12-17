@@ -51,7 +51,7 @@ func (q *loginQueue) prepare(in loginInput, p *Pool) (*loginJob, error) {
 	}
 	if in.SignupPassword != nil {
 		if in.Cookie != nil || in.UseSavedMailbox {
-			return nil, reject(400, "注册不能使用会话 cookie 或已保存的邮箱授权")
+			return nil, reject(400, "注册不能使用会话 cookie 或已保存的邮箱凭据")
 		}
 		if !emailAddress.MatchString(email) {
 			return nil, reject(400, "请填写有效的账号邮箱")
@@ -62,6 +62,17 @@ func (q *loginQueue) prepare(in loginInput, p *Pool) (*loginJob, error) {
 		}
 		if account.ID != "" && !strings.EqualFold(email, account.Email) {
 			return nil, reject(400, "重试注册时请保持原账号邮箱")
+		}
+	}
+	if in.Password != nil {
+		if in.Cookie != nil || in.SignupPassword != nil || in.UseSavedMailbox || in.Mailbox != nil {
+			return nil, reject(400, "账号密码登录不能同时使用其他登录方式")
+		}
+		if !emailAddress.MatchString(email) {
+			return nil, reject(400, "请填写有效的账号邮箱")
+		}
+		if strings.TrimSpace(*in.Password) == "" || jsLen(*in.Password) > 256 {
+			return nil, reject(400, "请填写有效的 Capy 账号密码")
 		}
 	}
 	id := account.ID
@@ -95,11 +106,11 @@ func (q *loginQueue) prepare(in loginInput, p *Pool) (*loginJob, error) {
 		var raw map[string]json.RawMessage
 		db := q.runtime.engine.Store.db
 		if err := db.readMailbox(db, account.ID, mailboxDoc, &raw); err != nil {
-			return nil, reject(400, "此账号没有可用的邮箱授权，请重新填写")
+			return nil, reject(400, "此账号没有可用的邮箱凭据，请重新填写")
 		}
 		var auth struct{ Email string }
 		if err := readState(q.runtime.engine.Store.db, account.ID, authDoc, &auth); err != nil || !strings.EqualFold(auth.Email, email) {
-			return nil, reject(400, "使用已保存授权时需要保持原账号邮箱")
+			return nil, reject(400, "使用已保存凭据时需要保持原账号邮箱")
 		}
 		mail, err = normalizeMailbox(raw, email)
 		if err != nil {
@@ -124,12 +135,14 @@ func (q *loginQueue) prepare(in loginInput, p *Pool) (*loginJob, error) {
 	method := "email"
 	if in.Cookie != nil {
 		method = "cookie"
+	} else if in.Password != nil {
+		method = "password"
 	} else if mail != nil {
 		method = "mailbox"
 	}
 	jobID := randomString(18)
 	prepared = true
-	j := &loginJob{view: jobView{ID: jobID, AccountID: account.ID, Existing: in.AccountID != "", Name: valueOr(account.Name, account.ID), Email: email, Method: method, Signup: in.SignupPassword != nil, State: "queued", Message: "正在排队"}, account: account, cookie: in.Cookie, signupPassword: in.SignupPassword, mailbox: mail, usesSavedMailbox: in.UseSavedMailbox, lock: lock, done: make(chan struct{})}
+	j := &loginJob{view: jobView{ID: jobID, AccountID: account.ID, Existing: in.AccountID != "", Name: valueOr(account.Name, account.ID), Email: email, Method: method, Signup: in.SignupPassword != nil, State: "queued", Message: "正在排队"}, account: account, cookie: in.Cookie, signupPassword: in.SignupPassword, password: in.Password, mailbox: mail, usesSavedMailbox: in.UseSavedMailbox, lock: lock, done: make(chan struct{})}
 	j.recordProgress("queued", "waiting", "等待空闲的处理进程")
 	return j, nil
 }

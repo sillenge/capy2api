@@ -34,9 +34,15 @@ export async function testPreview(writes) {
   check(!el('mailbox-test-fields').querySelector('[data-imap-settings]').hidden && el('mailbox-test-fields-port').value === '993', '收信测试展示设置并使用默认端口');
   await close('mailbox-test-dialog');
   change('account-intent', 'signin');
-  check(!settings.hidden && !el('mailbox-fields-port').disabled, '登录时恢复 IMAP 设置');
-  change('account-directory', 'local@example.test');
-  check(el('account-email').value === 'local@example.test' && el('login-method').value === 'email' && el('mailbox-fields').hidden, '邮箱管理地址可用于手动验证登录');
+  check(el('login-method-label').hidden && el('mailbox-fields').hidden && el('account-directory-label').hidden &&
+    !el('login-password-label').hidden && el('login-password').required && el('signup-password-label').hidden,
+    '登录已有账号改用 Capy 账号密码，隐藏邮箱验证方式');
+  change('account-email', 'local@example.test');
+  el('login-password').value = 'account-password';
+  el('login-show').click();
+  check(el('login-password').type === 'text' && !el('login-password-hint').hidden, '账号密码可按需显示且不会保存');
+  el('login-show').click();
+  check(el('login-password').type === 'password', '账号密码默认隐藏');
   await close('account-dialog');
   el('import-button').click();
   check(!el('import-demo') && !el('import-fields').hidden && !el('import-mode').matches(':disabled'), '批量导入直接显示可用表单');
@@ -61,10 +67,10 @@ export async function testPreview(writes) {
   source.value = 'a@example.test\n'.repeat(101);
   submit();
   check(el('import-error').textContent.includes('100'), '限制导入数量');
-  source.value = 'a@outlook.com----private----client----token\nA@outlook.com\nb@example.test\tsecret\nexisting@example.test';
+  source.value = 'a@outlook.com----private----client----token\nD*continued\nA@outlook.com\nb@example.test\tsecret\nexisting@example.test';
   submit();
   const list = el('import-emails');
-  check(!source.value && list.length === 2 && list.value === 'a@outlook.com', '解析后清除原文、去重并跳过已有账号');
+  check(!source.value && list.length === 2 && list.value === 'a@outlook.com', '解析后清除原文、合并续行、去重并跳过已有账号');
   check(popup.open && downloads === 1 && !writes.length, '整批只弹窗和下载一次，不提交注册');
   const file = await (await fetch(download.href)).text();
   check(download.download.endsWith('.txt') && output.value === file, '弹窗与 TXT 文件一致');

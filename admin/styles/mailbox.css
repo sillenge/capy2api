@@ -14,7 +14,6 @@
 #mail-bulk button { padding: 7px 2px; border: 1px solid var(--border); }
 #mail-accounts input[type=checkbox] { width: 16px; height: 16px; margin: 0; flex: none; }
 .mail-choice button { min-width: 0; }
-#mail-force-option { flex-direction: row; align-items: center; margin: 6px 0 10px; }
 .mail-choice { flex-wrap: wrap; }
 .mail-choice .nav-item { flex: 1; }
 #mail-account-list .mail-retry { margin-left: 24px; padding: 2px 12px 6px; text-align: left; }
@@ -30,7 +29,6 @@
 #mail-current { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 #mail-current-title { margin: 0; min-width: 0; }
 #mail-remove { margin-left: auto; }
-#mail-login-prompt { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px; background: var(--surface-alt); border-radius: 8px; }
 #mail-workspace, #mail-detail { min-width: 0; overflow-wrap: anywhere; }
 #mail-body { white-space: pre-wrap; line-height: 1.7; max-height: 52dvh; overflow: auto; margin: 15px 0; }
 #mail-detail h2 { margin: 12px 0; }

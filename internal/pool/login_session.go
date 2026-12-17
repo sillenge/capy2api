@@ -81,6 +81,7 @@ func (f *authFlow) prepareSession(active map[string]any, via string) error {
 	if data, _, e := f.appCall(tok.JWT, "GET", "/me", nil); e == nil {
 		var m map[string]any
 		_ = json.Unmarshal(data, &m)
+		f.firstName, _ = m["firstName"].(string)
 		org, _ = m["orgId"].(string)
 		if org == "" {
 			org, _ = mapAtString(m, "organization", "id")
@@ -88,6 +89,8 @@ func (f *authFlow) prepareSession(active map[string]any, via string) error {
 		if org == "" {
 			org, _ = mapAtString(m, "preferences", "preferredOrgId")
 		}
+		onboarded, _ := m["onboardedAt"].(string)
+		f.needsOnboard = org == "" || onboarded == ""
 	} else {
 		f.progress("account_init", "warning", "读取账号资料失败；仍将尝试登记设备")
 	}

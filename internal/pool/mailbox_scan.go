@@ -70,7 +70,16 @@ func (m *mailboxReader) waitVerification(email string, latest bool) (mailVerific
 			}
 			m.step("folder_opened", folder)
 			v := uidValidityRE.FindSubmatch(out)
-			if len(v) < 2 || string(v[1]) != m.validity[folder] {
+			if len(v) < 2 {
+				return mailVerification{}, errors.New("收信文件夹的邮件序号发生变化，请重新开始测试或登录")
+			}
+			if m.validity[folder] == "" {
+				// Latest-code lookup starts without a prior inbox snapshot. Scan
+				// the recent window and rely on the task submission time filter.
+				m.validity[folder] = string(v[1])
+				m.baselines[folder] = 1
+			}
+			if string(v[1]) != m.validity[folder] {
 				return mailVerification{}, errors.New("收信文件夹的邮件序号发生变化，请重新开始测试或登录")
 			}
 			start := m.baselines[folder]

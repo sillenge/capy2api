@@ -24,11 +24,7 @@ func Worker(parent context.Context, in io.Reader, out io.Writer) error {
 		return errors.New("无效的浏览器测试任务")
 	}
 	cfg := start.Config
-	timeout := 90 * time.Second
-	if cfg.Signup != nil {
-		timeout = SignupTimeout
-	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	reply := make(chan message, 1)
 	go func() {
@@ -132,48 +128,76 @@ func Worker(parent context.Context, in io.Reader, out io.Writer) error {
 		if readErr != nil {
 			return readErr
 		}
-		connect, stopConnect := context.WithTimeout(ctx, 30*time.Second)
-		browser.conn, err = signupTab(connect, string(port), page.url)
-		stopConnect()
+		browser.conn, err = signupTab(ctx, string(port), page.url)
 		if err != nil {
 			return err
 		}
 		browser.conn.SetReadLimit(1 << 20)
 		interrupt := context.AfterFunc(ctx, func() { browser.conn.Close() })
 		defer interrupt()
+		sendRegistered := func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			if err := enc.Encode(frame(start.Task, seq+1, "registered")); err != nil {
+				return errors.New("无法通知主进程邮箱已完成注册")
+			}
+			seq = len(plan) - 1
+			return nil
+		}
+		registered := false
 		if err := browser.runSignupPage(ctx, page.url, cfg.Signup, stopped, emit); err != nil {
-			if errors.Is(err, errSignupLoad) {
-				mu.Lock()
-				_ = enc.Encode(frame(start.Task, seq+1, "load_error"))
-				mu.Unlock()
-			}
-			return err
-		}
-		code, err := waitReply(ctx, stopped, reply, start.Task, seq, "code_reply")
-		if err != nil {
-			return err
-		}
-		if err := emit("code_received"); err != nil {
-			return err
-		}
-		if err := browser.fillOffline(code); err != nil {
-			return err
-		}
-		interrupt() // No more tab commands; retain offline mode through shutdown.
-		if err := emit("code_filled"); err != nil {
-			return err
-		}
-		if cfg.Mode == ModeWindow {
-			deadline, _ := ctx.Deadline()
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-stopped:
-				return errors.New("浏览器提前退出")
-			case <-time.After(min(45*time.Second, time.Until(deadline)-5*time.Second)):
-			}
-			if err := emit("review"); err != nil {
+			if errors.Is(err, ErrSignupRegistered) {
+				if err := sendRegistered(); err != nil {
+					return err
+				}
+				registered = true
+			} else {
+				if errors.Is(err, errSignupLoad) {
+					mu.Lock()
+					_ = enc.Encode(frame(start.Task, seq+1, "load_error"))
+					mu.Unlock()
+				}
 				return err
+			}
+		}
+		if !registered {
+			code, err := waitReply(ctx, stopped, reply, start.Task, seq, "code_reply")
+			if err != nil {
+				return err
+			}
+			if err := emit("code_received"); err != nil {
+				return err
+			}
+			if err := browser.fillCode(code); err != nil {
+				return err
+			}
+			if err := emit("code_filled"); err != nil {
+				return err
+			}
+			if err := browser.runOnboarding(ctx, page.url, cfg.Signup, stopped, emit); err != nil {
+				if errors.Is(err, ErrSignupRegistered) {
+					if err := sendRegistered(); err != nil {
+						return err
+					}
+					registered = true
+				} else {
+					return err
+				}
+			}
+			if !registered {
+				interrupt()
+				if cfg.Mode == ModeWindow {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-stopped:
+						return errors.New("浏览器提前退出")
+					case <-time.After(45 * time.Second):
+					}
+					if err := emit("review"); err != nil {
+						return err
+					}
+				}
 			}
 		}
 	} else {

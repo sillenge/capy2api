@@ -11,7 +11,6 @@ import (
 )
 
 type mailboxTestEvent struct {
-	InboxID string        `json:"inboxId,omitempty"`
 	Detail  *messageView  `json:"detail,omitempty"`
 	Index   *mailboxIndex `json:"index,omitempty"`
 	Type    string        `json:"type"`
@@ -24,27 +23,21 @@ type mailboxTestEvent struct {
 	QRType  string        `json:"qrType,omitempty"`
 }
 
-// mailboxTest deliberately creates no account or login job. The authenticated
-// request owns the IMAP connection; its diagnostics and results are streamed
-// back to that browser only, and manually supplied credentials are not saved.
+// mailboxTest deliberately creates no account or login job. Outlook inbox
+// access uses the Refresh Token saved in the mailbox profile; ad-hoc mailbox
+// settings are only used for the current request and are never stored.
 func (a *admin) mailboxTest(w http.ResponseWriter, r *http.Request) error {
 	var input struct {
-		UseSavedToken bool
-		Ref           messageRef
-		InboxID       string
-		Remember      bool
-		Email         string
-		Mode          string
-		Mailbox       map[string]json.RawMessage
+		Ref     messageRef
+		Email   string
+		Mode    string
+		Mailbox map[string]json.RawMessage
 	}
 	if err := readInput(w, r, inputLimit, &input); err != nil {
 		return err
 	}
-	if input.Mode != "connect" && input.Mode != "wait" && input.Mode != "index" && input.Mode != "message" && input.Mode != "notify" {
+	if input.Mode != "connect" && input.Mode != "wait" && input.Mode != "index" && input.Mode != "message" {
 		return reject(400, "请选择邮箱测试方式")
-	}
-	if input.Remember && input.Mode != "index" {
-		return reject(400, "仅收件箱支持记住登录")
 	}
 	// Mail management uses the same transport but is not a diagnostic.
 	if input.Mode != "index" && input.Mode != "message" {
@@ -52,36 +45,25 @@ func (a *admin) mailboxTest(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	sid := adminSessionID(r)
 	email := strings.TrimSpace(input.Email)
-	var grant *inboxGrant
 	var cfg *mailboxConfig
 	var err error
-	if input.UseSavedToken {
-		if input.InboxID != "" || input.Mailbox != nil || input.Mode != "index" || !input.Remember {
-			return reject(400, "已保存的令牌仅可用于原邮箱的默认收件箱连接")
+	if input.Mailbox != nil {
+		if (input.Mode == "connect" || input.Mode == "wait") && (jsLen(email) > 254 || !emailAddress.MatchString(email)) {
+			return reject(400, "请填写有效的目标收件地址")
 		}
-		cfg, err = a.db.savedOutlookMailbox(email)
-		if err != nil {
-			return err
-		}
-	} else if input.InboxID != "" {
-		if input.Mailbox != nil || input.Email != "" || input.Remember || (input.Mode != "index" && input.Mode != "message" && input.Mode != "notify") {
-			return reject(400, "已授权邮箱不能覆盖连接配置或用于接码测试")
-		}
-		grant, err = a.inboxSnapshot(sid, input.InboxID)
-		if err != nil {
-			return err
-		}
-		cfg = &grant.cfg
-	} else {
-		if input.Mode == "notify" || jsLen(email) > 254 || !emailAddress.MatchString(email) {
+		if jsLen(email) > 254 {
 			return reject(400, "请填写有效的目标收件地址")
 		}
 		cfg, err = normalizeMailbox(input.Mailbox, email)
-		if err != nil {
-			return err
+	} else {
+		if jsLen(email) > 254 || !emailAddress.MatchString(email) {
+			return reject(400, "请填写有效的目标收件地址")
 		}
+		cfg, err = a.db.savedOutlookMailbox(email)
+	}
+	if err != nil {
+		return err
 	}
 	if input.Mode == "message" && (input.Ref.UID == 0 || input.Ref.Validity == "" || !slices.Contains(cfg.Folders, input.Ref.Folder)) {
 		return reject(400, "邮件标识无效")
@@ -100,10 +82,6 @@ func (a *admin) mailboxTest(w http.ResponseWriter, r *http.Request) error {
 	controller := http.NewResponseController(w)
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
-	if grant != nil {
-		stop := context.AfterFunc(grant.ctx, cancel)
-		defer stop()
-	}
 	encoder := json.NewEncoder(w)
 	send := func(event mailboxTestEvent) {
 		if r.Context().Err() != nil {
@@ -116,7 +94,7 @@ func (a *admin) mailboxTest(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	reader := newMailboxReader(ctx, cfg, nil)
-	rotationErr := a.trackMailboxRefresh(reader, sid, input.InboxID)
+	rotationErr := a.trackMailboxRefresh(reader, cfg.tokenDoc)
 	reader.proxies = a.proxyStore
 	defer reader.Close()
 	stage, folder := "", ""
@@ -147,14 +125,6 @@ func (a *admin) mailboxTest(w http.ResponseWriter, r *http.Request) error {
 		fail(err)
 		return nil
 	}
-	if input.Mode == "notify" {
-		if err := reader.waitForArrival(grant.cursor); err != nil {
-			fail(err)
-			return nil
-		}
-		send(mailboxTestEvent{Type: "complete", Message: "上次刷新后邮箱有新邮件，请自行查看。"})
-		return nil
-	}
 	if input.Mode == "message" {
 		detail, err := reader.message(input.Ref)
 		if err != nil {
@@ -170,26 +140,7 @@ func (a *admin) mailboxTest(w http.ResponseWriter, r *http.Request) error {
 			fail(err)
 			return nil
 		}
-		if (input.Remember || grant != nil) && ctx.Err() == nil {
-			cursor := make(map[string]folderCursor)
-			for folder, next := range reader.baselines {
-				cursor[folder] = folderCursor{reader.validity[folder], next}
-			}
-			if grant != nil {
-				a.mu.Lock()
-				if g := a.sessions[sid].inboxes[input.InboxID]; g != nil {
-					g.cursor = cursor
-				}
-				a.mu.Unlock()
-			} else {
-				input.InboxID, err = a.rememberInbox(sid, *cfg, cursor)
-				if err != nil {
-					fail(err)
-					return nil
-				}
-			}
-		}
-		send(mailboxTestEvent{Type: "complete", Message: "邮件列表已更新。", Index: index, InboxID: input.InboxID})
+		send(mailboxTestEvent{Type: "complete", Message: "邮件列表已更新。", Index: index})
 		return nil
 	}
 	if err := reader.Prime(); err != nil {

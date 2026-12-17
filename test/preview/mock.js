@@ -1,10 +1,7 @@
 export const report = window.fetch.bind(window);
 export const writes = [];
 export const mailboxReplies = [];
-export const restoredInboxes = [];
-export const inboxListReplies = [];
 const saved = new Map();
-const grantedHosts = new Map();
 let browserJob;
 let windowPreviews = 0;
 let settings = { heartbeatIntervalSeconds: 60, developerMode: false };
@@ -31,22 +28,17 @@ window.fetch = async (url, { body, signal } = {}) => {
     for (const user of JSON.parse(body).users) saved.delete(user.toLowerCase());
     return { ok: true, json: () => ({ ok: true }) };
   }
-  if (url.endsWith('/inboxes')) {
-    const user = 'restored@example.test';
-    const result = { ok: true, json: () => [...restoredInboxes, { inboxId: 'grant-' + user, user,
-      host: 'imap.example.test', port: 993, provider: 'custom', auth: 'password', folders: ['INBOX'] }] };
-    return inboxListReplies.length ? inboxListReplies.shift()(result) : result;
-  }
   if (url === '/admin/api/mailbox-test') {
     if (mailboxReplies.length) return mailboxReplies.shift()(signal);
-    const { mode, email, mailbox, inboxId, useSavedToken } = JSON.parse(body);
+    const { mode, email, mailbox } = JSON.parse(body);
     if (mailbox?.password === 'fixture-failure') return new Response(JSON.stringify({type: 'error', message: '模拟失败'}) + '\n');
-    const user = mailbox?.user || email || inboxId?.slice(6);
-    const host = (useSavedToken ? 'outlook.office365.com' : grantedHosts.get(inboxId)) || 'imap.example.test';
-    if (mode === 'index') grantedHosts.set('grant-' + user, host);
+    const user = mailbox?.user || email;
+    const host = 'outlook.office365.com';
     const message = { uid: '32', folder: 'INBOX', validity: '5', subject: '会议通知', from: 'sender@example.test', size: 128, received: Date.now() };
-    const result = mode === 'index' ? { inboxId: 'grant-' + user, index: { user, host, port: 993, messages: user === 'signup@example.test' ? [] : [message] } }
-      : { detail: { subject: message.subject, text: '明天下午见' } };
+    const messages = user === 'signup@example.test' ? [] : [message];
+    const result = mode === 'index' ? { index: { user, host, port: 993, messages } }
+      : mode === 'message' ? { detail: { subject: message.subject, text: '明天下午见' } }
+      : { message: '测试完成', code: '123456' };
     return new Response(JSON.stringify({ type: 'complete', ...result }) + '\n');
   }
   if (url.endsWith('/settings')) {
@@ -66,10 +58,9 @@ window.fetch = async (url, { body, signal } = {}) => {
   if (url.includes('/jobs/test-')) {
     if (url.endsWith('/cancel')) browserJob = { ...browserJob, state: 'cancelled', message: '已取消' };
     if (browserJob.browserSignup) {
-      if (url.endsWith('/mail-code')) return { ok: true, json: () => ({ code: '987654' }) };
       const pending = !url.endsWith('/code');
-      browserJob = { ...browserJob, state: pending ? 'code' : 'complete', browserMailReady: pending,
-        browserLog: ['9/12 · 等待主进程回复六位测试码', '邮箱取码 · 邮箱登录成功', '邮箱取码 · 已只读打开收信文件夹', '邮箱取码 · 已读取新邮件正文', '邮箱取码 · 已识别最新六位验证码'] };
+      browserJob = { ...browserJob, state: pending ? 'code' : 'complete',
+        browserLog: ['9/12 · 获取邮箱验证码', '邮箱取码 · 邮箱登录成功', '邮箱取码 · 已只读打开收信文件夹', '邮箱取码 · 已读取新邮件正文', '邮箱取码 · 已识别最新六位验证码：987654，已自动填入'] };
       return { ok: true, json: () => browserJob };
     }
     if (browserJob.id === 'test-window-2') {

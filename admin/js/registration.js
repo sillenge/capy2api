@@ -5,32 +5,12 @@ import { state } from './state.js';
 import { syncBrowserMailboxes, browserMailboxEmails, clearBrowserAccount } from './registration-account.js';
 import { refresh } from './overview.js';
 import { showJobHistory } from './job-history.js';
-import { mailIndexes } from './mailbox/profiles.js';
 
 let browserWatch = null;
-let mailNotice = null;
-function showInboxCode(job) {
-  if (!job.browserMailReady || mailNotice?.jobId === job.id) return;
-  const request = { jobId: job.id };
-  mailNotice = request;
-  const notice = $('browser-mail-notice');
-  api(`/jobs/${job.id}/mail-code`).then(({ code }) => {
-    if (mailNotice !== request || !/^[0-9]{6}$/.test(code)) return;
-    notice.textContent = `邮箱取码 · 最新验证码：${code}（仅显示，未提交）`;
-    notice.hidden = false;
-  }).catch(error => {
-    if (mailNotice !== request) return;
-    notice.textContent = `无法显示邮箱验证码：${error.message}。仍可手动回复六位测试数字。`;
-    notice.hidden = false;
-  });
-}
 
 function showBrowserCode(show) {
   $('browser-code-form').hidden = !show;
   if (!show) {
-    mailNotice = null;
-    $('browser-mail-notice').textContent = '';
-    $('browser-mail-notice').hidden = true;
     $('browser-code').value = '';
     $('browser-code-error').textContent = '';
   }
@@ -54,7 +34,6 @@ $('browser-code-form').addEventListener('submit', async event => {
 function renderBrowserTest(job) {
   const waiting = job?.browserSignup && job.state === 'code';
   showBrowserCode(waiting);
-  if (waiting) showInboxCode(job);
   const running = job && !terminalJobStates.includes(job.state);
   $('browser-test-fields').disabled = !state.browserTest || Boolean(running);
   $('browser-test-stop').hidden = !running;
@@ -133,10 +112,7 @@ async function startBrowserTest(target) {
       if ($('browser-signup-submit').disabled || !browserMailboxEmails().includes(email)) {
         throw new Error('请重新选择并确认测试邮箱');
       }
-      const box = [...mailIndexes.values()].find(box => box.inboxId && !box.failure && box.user === email);
-      if (!box) throw new Error('所选邮箱未连接，请重新授权');
       input.email = email;
-      input.inboxId = box.inboxId;
       input.signupPassword = $('browser-account-password').value;
     }
     const job = await api('/browser-test', input);

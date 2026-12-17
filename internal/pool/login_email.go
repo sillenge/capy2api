@@ -92,7 +92,39 @@ func (f *authFlow) verifyCode(email string, prompt loginPrompt, mb **mailboxRead
 	return nil, errors.New("验证码尝试次数已用完")
 }
 
+func passwordSignInError(err error) error {
+	var ce *capyError
+	if !errors.As(err, &ce) {
+		return err
+	}
+	switch ce.Code {
+	case "form_password_incorrect", "form_password_length_too_short", "form_password_validation_failed":
+		return errors.New("Capy 账号密码不正确，请检查后重试")
+	case "form_identifier_not_found":
+		return errors.New("未找到该邮箱对应的 Capy 账号")
+	case "strategy_for_user_not_found":
+		return errors.New("此账号未启用账号密码登录，请使用邮箱验证码或导入有效会话")
+	case "form_param_type_invalid", "form_param_length_too_short", "form_param_length_too_long":
+		return errors.New("Capy 账号邮箱或密码格式无效")
+	}
+	if ce.Status == 429 {
+		return errors.New("登录请求过于频繁，请稍后再试")
+	}
+	if ce.Status >= 400 && ce.Status <= 599 {
+		return errors.New("无法使用账号密码登录，请检查邮箱和密码")
+	}
+	return err
+}
+
 func (f *authFlow) emailLogin(email string, mb *mailboxReader) error {
+	return f.signIn(email, mb, "")
+}
+
+func (f *authFlow) passwordLogin(email, password string) error {
+	return f.signIn(email, nil, password)
+}
+
+func (f *authFlow) signIn(email string, mb *mailboxReader, password string) error {
 	if email == "" {
 		return errors.New("请提供账号邮箱")
 	}
@@ -103,6 +135,9 @@ func (f *authFlow) emailLogin(email string, mb *mailboxReader) error {
 	f.progress("signin_create", "running", "查询该账号可用的验证方式")
 	raw, e := f.clerkCall("/v1/client/sign_ins", "POST", url.Values{"identifier": {email}}, nil)
 	if e != nil {
+		if password != "" {
+			return passwordSignInError(e)
+		}
 		return e
 	}
 	sign := unwrapLogin(raw)
@@ -155,20 +190,45 @@ func (f *authFlow) emailLogin(email string, mb *mailboxReader) error {
 	if status == "needs_first_factor" {
 		factors, _ := sign["supported_first_factors"].([]any)
 		var factor map[string]any
-		for _, v := range factors {
-			if x, ok := v.(map[string]any); ok && x["strategy"] == "email_code" {
-				factor = x
-				break
+		if password != "" {
+			for _, v := range factors {
+				if x, ok := v.(map[string]any); ok && x["strategy"] == "password" {
+					factor = x
+					break
+				}
 			}
+			if factor == nil {
+				return errors.New("此账号未启用账号密码登录，请确认邮箱和密码")
+			}
+			f.progress("signin_password", "running", "正在验证 Capy 账号密码")
+			out, e := f.clerkCall(base+"/attempt_first_factor", "POST", url.Values{"strategy": {"password"}, "password": {password}}, nil)
+			if e != nil {
+				return passwordSignInError(e)
+			}
+			sign = unwrapLogin(out)
+			status, _ = sign["status"].(string)
+			if status == "complete" || status == "needs_second_factor" || status == "needs_client_trust" {
+				f.progress("password_verified", "done", "Capy 账号密码已通过验证")
+			}
+			if status == "needs_first_factor" {
+				return errors.New("Capy 账号密码不正确，请检查后重试")
+			}
+		} else {
+			for _, v := range factors {
+				if x, ok := v.(map[string]any); ok && x["strategy"] == "email_code" {
+					factor = x
+					break
+				}
+			}
+			if factor == nil {
+				return errors.New("此账号未提供邮箱验证码登录。新账号请选择注册；已有账号请导入有效会话。")
+			}
+			sign, e = verify(factor, false)
+			if e != nil {
+				return e
+			}
+			status, _ = sign["status"].(string)
 		}
-		if factor == nil {
-			return errors.New("此账号未提供邮箱验证码登录。新账号请选择注册；已有账号请导入有效会话。")
-		}
-		sign, e = verify(factor, false)
-		if e != nil {
-			return e
-		}
-		status, _ = sign["status"].(string)
 	}
 	if status == "needs_second_factor" || status == "needs_client_trust" {
 		factors, _ := sign["supported_second_factors"].([]any)
@@ -194,11 +254,18 @@ func (f *authFlow) emailLogin(email string, mb *mailboxReader) error {
 		status, _ = sign["status"].(string)
 	}
 	if status != "complete" {
+		if password != "" {
+			return errors.New("Capy 账号密码登录尚未完成，请检查账号状态或导入已有会话")
+		}
 		return errors.New("登录尚未完成，请检查账号状态或导入已有会话")
 	}
 	sid, _ := sign["created_session_id"].(string)
 	if sid == "" {
 		return errors.New("登录尚未完成，请检查账号状态")
 	}
-	return f.useSession(sid, "email-code")
+	via := "email-code"
+	if password != "" {
+		via = "password"
+	}
+	return f.useSession(sid, via)
 }

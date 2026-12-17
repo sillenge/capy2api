@@ -3,7 +3,7 @@
   <form id="mail-import-form" autocomplete="off">
     <p class="muted">每行一个邮箱，可指定类型：outlook、icloud、gmail、qq、163、126。Outlook 可附带 Client ID 和 Refresh Token。</p>
     <label>邮箱列表<textarea id="mail-addresses" rows="8" required autofocus spellcheck="false" placeholder="name@example.com&#10;name@icloud.com - icloud&#10;name@outlook.com----省略----Client ID----Refresh Token"></textarea></label>
-    <p class="muted">支持四列格式：邮箱----省略----Client ID----Refresh Token。第 2 列忽略。地址、类型、Client ID 和 Refresh Token 在服务端加密保存，重新登录后恢复列表，不自动连接。重新导入同一邮箱并提供新令牌可更新授权。</p>
+    <p class="muted">支持四列格式：邮箱----省略----Client ID----Refresh Token。第 2 列忽略。地址、类型、Client ID 和 Refresh Token 在服务端加密保存，重新登录后恢复列表。保存令牌即表示该邮箱可用于收件箱和注册测试，无需再次逐个授权。重新导入同一邮箱并提供新令牌可更新令牌。</p>
     <p id="mail-import-error" class="error" role="alert"></p>
     <div class="dialog-footer"><button type="button" class="secondary" data-close="mail-import-dialog">取消</button><button type="submit" class="primary" id="mail-import-list">导入邮箱</button></div>
   </form>
@@ -22,7 +22,7 @@
     <label>Refresh Token<textarea data-field="refreshToken" rows="3" autocomplete="off" spellcheck="false" maxlength="16384"></textarea></label>
     <label>Client Secret（应用需要时填写）<input data-field="clientSecret" type="password" autocomplete="new-password" maxlength="4096"></label>
   </div>
-  <p data-save-hint data-single class="muted">程序会保存邮箱授权供重新登录使用。QQ、163、Gmail 等邮箱可能需要开启 IMAP 并使用授权码或应用专用密码。iCloud 邮箱请使用 Apple App 专用密码，而非 Apple 账户密码。</p>
+  <p data-save-hint data-single class="muted">程序会保存邮箱凭据供重新登录使用。QQ、163、Gmail 等邮箱可能需要开启 IMAP 并使用授权码或应用专用密码。iCloud 邮箱请使用 Apple App 专用密码，而非 Apple 账户密码。</p>
   <details data-imap-settings><summary>IMAP 服务器和收信文件夹</summary>
     <label data-single>收信邮箱（留空使用账号邮箱）<input data-field="user" autocomplete="off" type="email" maxlength="254"></label>
     <div class="form-row"><label>IMAP 服务器<input data-field="host" placeholder="自动识别，可手动覆盖" maxlength="253"></label><label>TLS 端口<input data-field="port" type="number" value="993" min="1" max="65535"></label></div>

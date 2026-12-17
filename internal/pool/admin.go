@@ -32,10 +32,9 @@ func (e apiError) Error() string              { return e.message }
 func reject(status int, message string) error { return apiError{status, message} }
 
 type session struct {
-	CSRF    string                 `json:"csrf"`
-	Expires time.Time              `json:"expires"`
-	Owner   string                 `json:"owner"` // Credential fingerprint; empty for in-memory sessions.
-	inboxes map[string]*inboxGrant // Session memory only, even for remembered logins.
+	CSRF    string    `json:"csrf"`
+	Expires time.Time `json:"expires"`
+	Owner   string    `json:"owner"` // Credential fingerprint; empty for in-memory sessions.
 }
 type attempt struct {
 	count int
@@ -168,11 +167,6 @@ func (a *admin) replaceSession(previous, id string, current session) error {
 			return err
 		}
 	}
-	for key, old := range a.sessions {
-		if _, kept := next[key]; !kept {
-			old.revokeInboxes()
-		}
-	}
 	a.sessions = next
 	return nil
 }
@@ -183,7 +177,6 @@ func (a *admin) sweep() {
 	now := time.Now()
 	for id, s := range a.sessions {
 		if !now.Before(s.Expires) {
-			s.revokeInboxes()
 			delete(a.sessions, id)
 		}
 	}

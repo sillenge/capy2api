@@ -12,7 +12,10 @@ import (
 	"math/big"
 	"os"
 	"strings"
+	"time"
 )
+
+const browserStepTimeout = 300 * time.Second
 
 type Config struct {
 	Signup  *Signup `json:"signup,omitempty"`
@@ -49,12 +52,13 @@ func (cfg Config) steps() []step {
 	plan := append([]step{}, startupSteps[:]...)
 	if cfg.Signup != nil {
 		plan = append(plan, signupPageSteps...)
-		plan = append(plan, step{"code_received", "等待主进程回复六位测试码"}, step{"code_filled", "切换标签页为离线模式并填入测试码"})
+		plan = append(plan, step{"code_received", "获取邮箱验证码"}, step{"code_filled", "填入邮箱验证码"})
+		plan = append(plan, onboardingSteps...)
 	} else {
 		plan = append(plan, previewSteps...)
 	}
 	if cfg.Mode == ModeWindow {
-		plan = append(plan, step{"review", "已停在验证码页，可提前关闭，最多保留 45 秒"})
+		plan = append(plan, step{"review", "已停在当前页面，可提前关闭，最多保留 45 秒"})
 	}
 	return append(plan, step{"cleanup", "销毁临时实例"})
 }
@@ -83,7 +87,7 @@ func frame(id string, seq int, kind string) message {
 
 // Run validates the exact order and ownership of events. Only local labels are
 // presented to the administrator, never arbitrary subprocess text.
-func Run(ctx context.Context, cfg Config, id string, report func(Progress)) error {
+func Run(ctx context.Context, cfg Config, id string, report func(Progress)) (runErr error) {
 	if !cfg.Valid() || !cfg.validInput() || id == "" {
 		return errors.New("浏览器测试参数无效")
 	}
@@ -91,18 +95,25 @@ func Run(ctx context.Context, cfg Config, id string, report func(Progress)) erro
 	if err != nil {
 		return errors.New("无法定位浏览器插件")
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancelCause(ctx)
 	cmd := command(ctx, exe, "--role=register")
 	if cfg.Mode == ModeWindow {
 		withDisplay(cmd)
 	}
 	proc, err := launch(cmd)
 	if err != nil {
-		cancel()
+		cancel(nil)
 		return errors.New("无法启动浏览器插件")
 	}
 	defer proc.finish()
-	defer cancel()
+	stage := startupSteps[0].label
+	timer := time.AfterFunc(browserStepTimeout, func() { cancel(context.DeadlineExceeded) })
+	defer func() {
+		if !timer.Stop() || errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			runErr = fmt.Errorf("步骤超时（%s）：%w", stage, context.DeadlineExceeded)
+		}
+		cancel(nil)
+	}()
 	enc := json.NewEncoder(proc.stdin)
 	start := frame(id, 0, "start")
 	start.Config = &cfg
@@ -113,6 +124,7 @@ func Run(ctx context.Context, cfg Config, id string, report func(Progress)) erro
 	plan := cfg.steps()
 	for index, want := range plan {
 		progress := Progress{Name: want.name, Label: fmt.Sprintf("%d/%d · %s", index+1, len(plan), want.label)}
+		stage = progress.Label
 		report(progress)
 		var m message
 		for {
@@ -139,9 +151,49 @@ func Run(ctx context.Context, cfg Config, id string, report func(Progress)) erro
 		if cfg.Signup != nil && m.matches(id, index+1, "load_error") {
 			return fmt.Errorf("%w：%s", errSignupLoad, progress.Label)
 		}
+		if cfg.Signup != nil && m.matches(id, index+1, "registered") {
+			if !timer.Stop() {
+				return context.DeadlineExceeded
+			}
+			timer.Reset(browserStepTimeout)
+			report(Progress{Name: "registered", Label: "邮箱已完成注册", Done: true})
+			cleanupWant := plan[len(plan)-1]
+			cleanup := Progress{Name: cleanupWant.name, Label: fmt.Sprintf("%d/%d · %s", len(plan), len(plan), cleanupWant.label)}
+			stage = cleanup.Label
+			report(cleanup)
+			var cm message
+			for {
+				if !proc.lines.Scan() {
+					return fmt.Errorf("未收到步骤确认：%s", cleanup.Label)
+				}
+				cm, err = decodeFrame(proc.lines.Bytes())
+				if err != nil || cm.Task != id {
+					return errors.New("浏览器插件消息或任务标识错误")
+				}
+				if cm.Type != "access" {
+					break
+				}
+			}
+			if !cm.matches(id, len(plan), "cleanup") {
+				return errors.New("浏览器插件消息顺序或任务标识错误")
+			}
+			cleanup.Done = true
+			report(cleanup)
+			stage = "等待浏览器插件退出"
+			if proc.lines.Scan() || proc.lines.Err() != nil || proc.finish() != nil {
+				return errors.New("浏览器插件未正常结束")
+			}
+			return ErrSignupRegistered
+		}
 		if !m.matches(id, index+1, want.name) {
 			return errors.New("浏览器插件消息顺序或任务标识错误")
 		}
+		// Only an ordered step confirmation earns another full window. If the
+		// timer already fired, leave it stopped and report the current step.
+		if !timer.Stop() {
+			return context.DeadlineExceeded
+		}
+		timer.Reset(browserStepTimeout)
 		if m.Type == "code_request" {
 			// Publish the reply handle only after the worker confirmed the OTP page.
 			progress.ReplyCode = func(code string) error {
@@ -164,6 +216,7 @@ func Run(ctx context.Context, cfg Config, id string, report func(Progress)) erro
 		progress.Done = true
 		report(progress)
 	}
+	stage = "等待浏览器插件退出"
 	if proc.lines.Scan() || proc.lines.Err() != nil || proc.finish() != nil {
 		return errors.New("浏览器插件未正常结束")
 	}

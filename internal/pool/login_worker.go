@@ -16,6 +16,7 @@ type loginMessage struct {
 	Email          string            `json:"email"`
 	Cookie         string            `json:"cookie"`
 	SignupPassword string            `json:"signupPassword"`
+	Password       string            `json:"password"`
 	Mailbox        json.RawMessage   `json:"mailbox"`
 	Code           string            `json:"code"`
 	Fields         map[string]string `json:"fields"`
@@ -27,6 +28,8 @@ type authFlow struct {
 	clerk, app   string
 	auth         map[string]any
 	jar          map[string]string
+	firstName    string
+	needsOnboard bool
 	code         <-chan string
 	profile      <-chan map[string]string
 	emit         func(any)
@@ -164,10 +167,17 @@ func RunLogin(ctx context.Context) error {
 		var err error
 		if first.m.SignupPassword != "" {
 			err = f.emailSignup(email, first.m.SignupPassword, mailbox)
+		} else if first.m.Password != "" {
+			err = f.passwordLogin(email, first.m.Password)
 		} else {
 			err = f.emailLogin(email, mailbox)
 		}
 		if err != nil {
+			return fail(err)
+		}
+	}
+	if f.needsOnboard {
+		if err := f.completeOnboarding(); err != nil {
 			return fail(err)
 		}
 	}

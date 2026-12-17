@@ -35,7 +35,22 @@ function parseSignupEmails(source) {
     try { rows = JSON.parse(source); }
     catch { throw new Error('请检查 JSON 数组格式'); }
   } else {
-    rows = source.split(/\r?\n/).filter(line => line.trim()).map(line => line.split(/----|\t/, 1)[0]);
+    const records = [];
+    for (const line of source.split(/\r?\n/).filter(item => item.trim())) {
+      const trimmed = line.trim();
+      const previous = records.at(-1);
+      const previousColumns = previous
+        ? (previous.includes('\t') ? previous.split('\t') : previous.split('----')).length
+        : 0;
+      // A long field (for example an Outlook Refresh Token) may arrive wrapped
+      // across lines. Join such continuation lines before splitting records.
+      if (previous && previousColumns >= 4 && !/----|\t/.test(trimmed) && !validSignupEmail(trimmed)) {
+        records[records.length - 1] = previous + trimmed;
+      } else {
+        records.push(line);
+      }
+    }
+    rows = records.map(line => line.split(/----|\t/, 1)[0]);
   }
   if (!rows.length || rows.length > 100) throw new Error('请填写 1 至 100 个邮箱');
   const seen = new Set(state.accounts.map(account => account.email?.toLowerCase()));

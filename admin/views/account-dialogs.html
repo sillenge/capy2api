@@ -3,12 +3,15 @@
     <div class="dialog-heading"><h2 id="account-title">添加账号</h2><button class="close-button" type="button" data-close="account-dialog" aria-label="关闭">×</button></div>
     <fieldset id="account-fields" class="entry-fields">
       <label>账号操作<select id="account-intent"><option value="signup">注册新 Capy 账号</option><option value="signin">登录已有 Capy 账号</option><option value="cookie">导入有效会话 cookie</option></select></label>
-      <label id="login-method-label">邮箱验证方式<select id="login-method"><option value="mailbox">邮箱自动取码</option><option value="saved" id="saved-mailbox-option" hidden>使用已保存的邮箱授权</option><option value="email">手动输入邮箱验证码</option></select></label>
+      <label id="login-method-label" hidden>邮箱验证方式<select id="login-method"><option value="mailbox">邮箱自动取码</option><option value="email">手动输入邮箱验证码</option></select></label>
       <label id="account-directory-label" hidden>从邮箱管理选择（手动验证）<select id="account-directory"></select></label>
       <label id="email-label">账号邮箱<input id="account-email" type="email" autocomplete="off" placeholder="friend@example.com" maxlength="254" required></label>
       <label id="signup-password-label">Capy 注册密码<input id="signup-password" type="password" autocomplete="new-password" maxlength="256" aria-describedby="signup-password-hint"></label>
       <label id="signup-show-label" class="demo-choice"><input id="signup-show" type="checkbox">显示注册密码</label>
       <p id="signup-password-hint" class="muted">请在提交前保存独立的 Capy 密码，系统不会保存注册密码。不要填写邮箱登录密码。若 Capy 要求人机验证，可在官网完成注册后导入会话。</p>
+      <label id="login-password-label" hidden>Capy 账号密码<input id="login-password" type="password" autocomplete="current-password" maxlength="256" aria-describedby="login-password-hint"></label>
+      <label id="login-show-label" class="demo-choice" hidden><input id="login-show" type="checkbox">显示账号密码</label>
+      <p id="login-password-hint" class="muted" hidden>使用已有 Capy 账号的密码登录，密码不会保存或显示在任务记录中。</p>
       <div id="mailbox-fields"></div>
       <button id="test-account-mailbox" type="button" class="secondary" hidden>测试当前收信配置</button>
       <label id="cookie-label" hidden>登录 cookie<textarea id="account-cookie" rows="4" placeholder="__client=…; __client_uat=…" maxlength="32768" spellcheck="false"></textarea></label>

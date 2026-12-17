@@ -3,17 +3,16 @@ import { $ } from '../ui.js';
 import { state } from '../state.js';
 import { api } from '../api.js';
 import { syncBrowserMailboxes } from '../registration-account.js';
-import { mailboxLabels, mailboxState, mailboxStatus } from './status.js';
+import { mailboxLabels, mailboxStatus } from './status.js';
 
-let onSelectMailbox, onRetry;
-export function bindMailboxList(select, retry) { onSelectMailbox = select; onRetry = retry; }
+let onSelectMailbox;
+export function bindMailboxList(select) { onSelectMailbox = select; }
 
 const statusFilter = $('mail-status-filter');
 for (const [value, label] of Object.entries(mailboxLabels)) statusFilter.add(new Option(label, value));
 const visibleKeys = new Set();
 statusFilter.addEventListener('change', () => {
   checkedMailboxes.clear();
-  $('mail-force').checked = false;
   renderMailboxList();
 });
 
@@ -21,24 +20,16 @@ let removingMailboxes = false;
 export function updateMailSelection() {
   const count = checkedMailboxes.size;
   const total = visibleKeys.size;
-  const loggingIn = Boolean(inbox.batch);
-  const locked = removingMailboxes || loggingIn;
+  const locked = removingMailboxes;
   $('mail-checked-count').textContent = `${count}/${total}`;
   $('mail-all').checked = count > 0 && count === total;
   $('mail-all').indeterminate = count > 0 && count < total;
-  const hasFailed = [...checkedMailboxes].some(key => mailIndexes.get(key)?.failure);
-  $('mail-force-option').hidden = !hasFailed;
-  $('mail-force').disabled = locked;
-  if (!hasFailed) $('mail-force').checked = false;
   statusFilter.disabled = locked;
   $('mail-all').disabled = locked || !total;
-  $('mail-login-checked').disabled = locked || !count || Boolean(inbox.controller && !inbox.connecting);
-  $('mail-login-checked').hidden = loggingIn;
-  $('mail-login-stop').hidden = !loggingIn;
   $('mail-remove-checked').disabled = locked || !count;
   $('mail-remove').disabled = locked;
   $('mail-import-open').disabled = locked || $('mail-import-list').disabled;
-  $('mail-new').disabled = loggingIn;
+  $('mail-new').disabled = locked;
 }
 $('mail-all').addEventListener('change', event => {
   checkedMailboxes.clear();
@@ -55,7 +46,7 @@ export function renderMailboxList() {
   list.replaceChildren();
   $('mail-total').textContent = mailIndexes.size;
   for (const [key, box] of mailIndexes) {
-    if (statusFilter.value && mailboxState(key, box) !== statusFilter.value) continue;
+    if (statusFilter.value && mailboxStatus(key, box).label !== mailboxLabels[statusFilter.value]) continue;
     visibleKeys.add(key);
     const item = document.createElement('button');
     item.type = 'button';
@@ -69,9 +60,9 @@ export function renderMailboxList() {
     badge.textContent = label;
     hint.append(badge);
     if (detail) {
-      if (box.failure || box.notice) {
+      if (box.failure) {
         const reason = document.createElement('span');
-        reason.className = box.failure ? 'failed' : 'notice';
+        reason.className = 'failed';
         reason.textContent = detail;
         hint.append(reason);
       } else hint.append(` · ${detail}`);
@@ -85,7 +76,7 @@ export function renderMailboxList() {
     const check = document.createElement('input');
     check.type = 'checkbox';
     check.checked = checkedMailboxes.has(key);
-    check.disabled = removingMailboxes || Boolean(inbox.batch);
+    check.disabled = removingMailboxes;
     check.setAttribute('aria-label', `选择 ${box.user}`);
     check.addEventListener('change', () => {
       if (check.checked) checkedMailboxes.add(key);
@@ -93,16 +84,6 @@ export function renderMailboxList() {
       updateMailSelection();
     });
     row.append(check, item);
-    if (box.failure) {
-      const retry = document.createElement('button');
-      retry.type = 'button';
-      retry.className = 'text-button mail-retry';
-      retry.textContent = '重试登录';
-      retry.setAttribute('aria-label', `重试登录 ${box.user}`);
-      retry.disabled = removingMailboxes || Boolean(inbox.batch || inbox.controller);
-      retry.addEventListener('click', () => onRetry(key));
-      row.append(retry);
-    }
     list.append(row);
   }
   for (const key of checkedMailboxes) if (!visibleKeys.has(key)) checkedMailboxes.delete(key);
@@ -148,7 +129,7 @@ mailImportForm.addEventListener('submit', async event => {
     const summary = await importAddresses(lines, session);
     if (!summary) return;
     const { firstKey, added, updated, duplicate, invalid } = summary;
-    const result = `新增未连接邮箱 ${added}` + (updated ? ` · 更新令牌 ${updated}` : '') + ` · 重复 ${duplicate} · 无效 ${invalid}`;
+    const result = `新增邮箱 ${added}` + (updated ? ` · 更新令牌 ${updated}` : '') + ` · 重复 ${duplicate} · 无效 ${invalid}`;
     if (!firstKey) {
       $('mail-import-error').textContent = result + '。没有新增邮箱，请检查列表。';
       return;
@@ -158,7 +139,7 @@ mailImportForm.addEventListener('submit', async event => {
     if (mailImportDialog.open) {
       mailImportForm.reset();
       mailImportDialog.close();
-      onSelectMailbox(firstKey, 'info');
+      onSelectMailbox(firstKey, 'inbox');
     } else renderMailboxList();
   } catch (error) {
     if (state.csrf === session) $('mail-import-error').textContent = '导入失败：' + error.message;
@@ -168,15 +149,15 @@ mailImportForm.addEventListener('submit', async event => {
     updateMailSelection();
   }
 });
-$('mail-new').addEventListener('click', () => onSelectMailbox('', 'info'));
+$('mail-new').addEventListener('click', () => $('mail-import-open').click());
 $('mail-remove').addEventListener('click', () => removeMailboxes([inbox.selected]));
 $('mail-remove-checked').addEventListener('click', () => {
   const keys = [...checkedMailboxes];
-  if (keys.length && window.confirm(`将 ${keys.length} 个邮箱移出列表并删除已保存的令牌和当前连接？不会删除原邮箱中的邮件。`)) removeMailboxes(keys);
+  if (keys.length && window.confirm(`将 ${keys.length} 个邮箱移出列表并删除已保存的令牌？不会删除原邮箱中的邮件。`)) removeMailboxes(keys);
 });
 
 async function removeMailboxes(keys) {
-  if (removingMailboxes || inbox.batch) return;
+  if (removingMailboxes) return;
   const targets = keys.map(key => [key, mailIndexes.get(key)]).filter(([, box]) => box);
   if (!targets.length) return;
   const session = state.csrf;
@@ -184,10 +165,7 @@ async function removeMailboxes(keys) {
   if (keys.includes(inbox.selected) && inbox.controller) $('mailbox-test-stop').click();
   renderMailboxList();
   try {
-    await api('/mailbox-profiles/remove', {
-      users: targets.map(([, box]) => box.user),
-      inboxIds: targets.map(([, box]) => box.inboxId).filter(Boolean),
-    });
+    await api('/mailbox-profiles/remove', { users: targets.map(([, box]) => box.user) });
     if (session !== state.csrf) return;
     let removed = 0;
     for (const [key, box] of targets) {
@@ -199,8 +177,9 @@ async function removeMailboxes(keys) {
     }
     $('mail-import-result').textContent = `已移除 ${removed} · 未移除 ${keys.length - removed}`;
     if (inbox.selected && !mailIndexes.has(inbox.selected)) {
-      if (state.tab === 'mail-index') onSelectMailbox(mailIndexes.keys().next().value || '');
-      else inbox.selected = '';
+      const next = mailIndexes.keys().next().value || '';
+      if (state.tab === 'mail-index' && inbox.view === 'inbox') onSelectMailbox(next, 'inbox');
+      else inbox.selected = next;
     }
     syncBrowserMailboxes();
   } catch (error) {

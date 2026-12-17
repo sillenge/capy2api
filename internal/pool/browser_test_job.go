@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -34,8 +35,8 @@ func resolvePluginPath(root, path string) string {
 }
 
 type browserTestInput struct {
-	Email, Mode, Target, InboxID string
-	SignupPassword               *string `json:"signupPassword"`
+	Email, Mode, Target string
+	SignupPassword      *string `json:"signupPassword"`
 }
 
 func (a *admin) browserTest(w http.ResponseWriter, r *http.Request) error {
@@ -47,19 +48,11 @@ func (a *admin) browserTest(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var mail *browserTestMailbox
-	if in.InboxID != "" {
-		if in.Target != "signup" {
-			return reject(400, "仅官网注册测试可使用已授权邮箱")
+	if in.Target == "signup" && in.SignupPassword != nil {
+		email := strings.TrimSpace(in.Email)
+		if emailAddress.MatchString(email) {
+			mail = &browserTestMailbox{admin: a, email: email}
 		}
-		sid := adminSessionID(r)
-		grant, err := a.inboxSnapshot(sid, in.InboxID)
-		if err != nil {
-			return err
-		}
-		if !strings.EqualFold(grant.cfg.User, strings.TrimSpace(in.Email)) {
-			return reject(400, "所选邮箱授权与注册地址不匹配")
-		}
-		mail = &browserTestMailbox{admin: a, sid: sid, inboxID: in.InboxID, cursor: grant.cursor}
 	}
 	view, err := a.jobs.enqueueBrowserTest(in, mail)
 	if err != nil {
@@ -159,14 +152,8 @@ func (q *loginQueue) runBrowserTest(ctx context.Context, j *loginJob) {
 	cfg := *q.runtime.browser
 	cfg.Signup = j.browserSignup
 	cfg.Mode, cfg.Preview = j.view.Mode, j.view.Preview
-	timeout := 2 * time.Minute
-	if cfg.Signup != nil {
-		timeout = register.SignupTimeout
-	}
-	task, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	var mailDone <-chan struct{}
-	err := register.Run(task, cfg, j.view.ID, func(p register.Progress) {
+	err := register.Run(ctx, cfg, j.view.ID, func(p register.Progress) {
 		if p.Access != "" {
 			q.logBrowser(j, p.Access)
 			return
@@ -179,8 +166,8 @@ func (q *loginQueue) runBrowserTest(ctx context.Context, j *loginJob) {
 			j.recordStep("browser_"+p.Name, p.Label, "running", "")
 			j.view.Message = p.Label
 			line := j.appendBrowserLog(p.Label)
-			if p.Name == "code_received" && j.view.State == "code" && !j.cancelled && task.Err() == nil {
-				mailDone = q.startBrowserMailbox(task, j)
+			if p.Name == "code_received" && j.view.State == "code" && !j.cancelled && ctx.Err() == nil {
+				mailDone = q.startBrowserMailbox(ctx, j)
 			}
 			q.mu.Unlock()
 			j.printBrowserLog(line)
@@ -188,7 +175,7 @@ func (q *loginQueue) runBrowserTest(ctx context.Context, j *loginJob) {
 		}
 		switch p.Name {
 		case "code_request":
-			if !j.cancelled && task.Err() == nil {
+			if !j.cancelled && ctx.Err() == nil {
 				j.browserReply = p.ReplyCode
 				j.view.State, j.view.Prompt = "code", &loginPrompt{Strategy: "email_code"}
 			}
@@ -202,14 +189,19 @@ func (q *loginQueue) runBrowserTest(ctx context.Context, j *loginJob) {
 		j.closeBrowserStep("done", "")
 		q.mu.Unlock()
 	})
+	registered := errors.Is(err, register.ErrSignupRegistered)
+	if registered {
+		q.logBrowser(j, "邮箱已被注册 · 该邮箱已注册，官网提示邮箱地址已被占用，停止注册测试")
+	} else if cfg.Signup != nil && err == nil && !j.cancelled && q.ctx.Err() == nil {
+		q.logBrowser(j, "邮箱注册完成 · 已填入验证码并完成工作区引导")
+	}
 	if mailDone != nil {
-		// Do not cancel task itself here: its deadline determines the final status.
 		q.mu.Lock()
 		j.stopBrowserMailbox()
 		q.mu.Unlock()
 		<-mailDone
 	}
-	if err != nil {
+	if err != nil && !registered {
 		q.mu.Lock()
 		j.browserReply = nil
 		j.stopBrowserMailbox()
@@ -217,8 +209,6 @@ func (q *loginQueue) runBrowserTest(ctx context.Context, j *loginJob) {
 		status, reason := "failed", err.Error()
 		if ctx.Err() != nil {
 			status, reason = "cancelled", "任务已取消"
-		} else if task.Err() == context.DeadlineExceeded {
-			reason = "测试超时"
 		}
 		j.closeBrowserStep(status, reason)
 		q.mu.Unlock()
@@ -228,14 +218,15 @@ func (q *loginQueue) runBrowserTest(ctx context.Context, j *loginJob) {
 	q.mu.Lock()
 	state, detail := "complete", "模拟验证码已填入，未点击第二次 Continue，未创建账号"
 	if cfg.Signup != nil {
-		detail = "已离线填入测试码，未点击第二次 Continue，未导入账号"
+		detail = "已填入验证码并完成工作区引导，未导入账号"
+		if registered {
+			detail = "该邮箱已完成注册，未重复创建账号"
+		}
 	}
 	switch {
 	case j.cancelled || q.ctx.Err() != nil:
 		state, detail = "cancelled", "浏览器测试已取消"
-	case task.Err() == context.DeadlineExceeded:
-		state, detail = "failed", "浏览器测试超时"
-	case err != nil:
+	case err != nil && !registered:
 		state, detail = "failed", err.Error()
 	}
 	if j.view.CleanupStatus == "failed" {

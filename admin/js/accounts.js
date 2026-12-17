@@ -14,7 +14,7 @@ export function renderAccounts(openAccount) {
   for (const account of visibleAccounts) {
     const row = $('accounts-body').insertRow();
     addBatchCheckbox(row, 'accounts', account);
-    rowText(row.insertCell(), account.name, `${account.email}${account.mailboxSaved ? ' · 已保存邮箱授权' : ''}`);
+    rowText(row.insertCell(), account.name, `${account.email}${account.mailboxSaved ? ' · 已保存邮箱凭据' : ''}`);
     const cell = row.insertCell();
     const current = accountStatus(account);
     renderAccountStatus(cell, account, current);

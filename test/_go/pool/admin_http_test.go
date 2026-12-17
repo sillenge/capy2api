@@ -32,45 +32,6 @@ func TestAdminRestoreSessions(t *testing.T) {
 	}
 }
 
-func TestInboxGrantLifetime(t *testing.T) {
-	db := testState(t, t.TempDir())
-	owner := session{CSRF: "one", Expires: time.Now().Add(time.Hour), Owner: "admin"}
-	a := &admin{db: db, sessions: map[string]session{"one": owner}}
-	cfg := mailboxConfig{User: "inbox@example.test", Host: "imap.example.test", Password: "test-password", RefreshToken: "test-token"}
-	id, err := a.rememberInbox("one", cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := a.replaceSession("", "two", session{CSRF: "two", Expires: owner.Expires, Owner: owner.Owner}); err != nil {
-		t.Fatal(err)
-	}
-	data, _, err := stateDocument(db, "", sessionsDoc)
-	if err != nil || !strings.Contains(string(data), `"one"`) {
-		t.Fatal("remembered admin session not persisted", err)
-	}
-	for _, secret := range []string{id, cfg.User, cfg.Password, cfg.RefreshToken} {
-		if strings.Contains(string(data), secret) {
-			t.Fatal("mailbox data must not enter persistent sessions")
-		}
-	}
-	if _, err := a.inboxSnapshot("two", id); err == nil {
-		t.Fatal("another session used an inbox grant")
-	}
-	grant, err := a.inboxSnapshot("one", id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := a.replaceSession("one", "", session{}); err != nil {
-		t.Fatal(err)
-	}
-	if grant.ctx.Err() == nil {
-		t.Fatal("logout must cancel outstanding reads")
-	}
-	if _, err := a.rememberInbox("one", cfg, nil); err == nil {
-		t.Fatal("a late login response must not recreate a logged-out session")
-	}
-}
-
 func TestAdminRoutesRequireSessionAndCSRF(t *testing.T) {
 	a := &admin{
 		db: testState(t, t.TempDir()),
@@ -87,7 +48,6 @@ func TestAdminRoutesRequireSessionAndCSRF(t *testing.T) {
 		{http.MethodGet, "jobs/test-job"}, {http.MethodGet, "jobs/test-job/qr"},
 		{http.MethodPost, "logout"}, {http.MethodPost, "settings"}, {http.MethodPost, "mailbox-test"},
 		{http.MethodGet, "mailbox-profiles"}, {http.MethodPost, "mailbox-profiles/import"}, {http.MethodPost, "mailbox-profiles/remove"},
-		{http.MethodGet, "inboxes"}, {http.MethodPost, "inboxes/test/forget"},
 		{http.MethodPost, "accounts/batch"}, {http.MethodPost, "accounts/test/toggle"},
 		{http.MethodPost, "browser-test"}, {http.MethodPost, "account-login"}, {http.MethodPost, "account-import"},
 		{http.MethodPost, "jobs/test-job/code"}, {http.MethodPost, "jobs/test-job/profile"}, {http.MethodPost, "jobs/test-job/cancel"},
@@ -135,6 +95,8 @@ func TestAdminRouteMatching(t *testing.T) {
 		{http.MethodPost, "session", http.StatusNotFound},
 		{http.MethodHead, "session", http.StatusMethodNotAllowed},
 		{http.MethodGet, "session/", http.StatusNotFound},
+		{http.MethodGet, "inboxes", http.StatusNotFound},
+		{http.MethodPost, "inboxes/test/forget", http.StatusNotFound},
 		{http.MethodGet, "./session", http.StatusNotFound},
 		{http.MethodGet, "other/../session", http.StatusNotFound},
 		{http.MethodGet, "%2fsession", http.StatusNotFound},

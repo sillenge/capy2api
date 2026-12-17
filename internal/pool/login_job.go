@@ -13,6 +13,7 @@ type loginInput struct {
 	AccountID, Email, Name string
 	Cookie                 *string
 	SignupPassword         *string `json:"signupPassword"`
+	Password               *string `json:"password"`
 	UseSavedMailbox        bool
 	Mailbox                map[string]json.RawMessage
 	normalizedMailbox      *mailboxConfig
@@ -58,6 +59,7 @@ type loginJob struct {
 	account          Account
 	cookie           *string
 	signupPassword   *string
+	password         *string
 	mailbox          *mailboxConfig
 	usesSavedMailbox bool
 	lock             *os.File

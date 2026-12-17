@@ -13,28 +13,36 @@ function clearSignupPassword() {
   $('signup-show').checked = false;
   $('signup-password').type = 'password';
 }
+function clearLoginPassword() {
+  $('login-password').value = '';
+  $('login-show').checked = false;
+  $('login-password').type = 'password';
+}
 
 function updateMethod() {
   const intent = $('account-intent').value;
   const email = intent !== 'cookie';
   const signup = intent === 'signup';
-  const saved = $('saved-mailbox-option');
-  saved.disabled = signup || saved.hidden;
-  if (saved.disabled && $('login-method').value === 'saved') $('login-method').value = 'mailbox';
+  const signin = intent === 'signin';
   const method = $('login-method').value;
-  $('account-directory-label').hidden = !email || Boolean(state.relogin) || $('account-directory').length < 2;
+  $('account-directory-label').hidden = !signup || Boolean(state.relogin) || $('account-directory').length < 2;
   $('email-label').hidden = !email;
   $('account-email').required = email;
-  $('account-email').readOnly = method === 'saved' || (signup && Boolean(state.relogin));
-  $('login-method-label').hidden = !email;
+  $('account-email').readOnly = signup && Boolean(state.relogin);
+  $('login-method-label').hidden = !signup;
   $('signup-password-label').hidden = !signup;
   $('signup-show-label').hidden = !signup;
   $('signup-password-hint').hidden = !signup;
   $('signup-password').required = signup;
   if (!signup) clearSignupPassword();
+  $('login-password-label').hidden = !signin;
+  $('login-show-label').hidden = !signin;
+  $('login-password-hint').hidden = !signin;
+  $('login-password').required = signin;
+  if (!signin) clearLoginPassword();
   $('cookie-label').hidden = email;
   $('account-cookie').required = !email;
-  $('mailbox-fields').hidden = !email || method !== 'mailbox';
+  $('mailbox-fields').hidden = !signup || method !== 'mailbox';
   $('test-account-mailbox').hidden = !state.settings.developerMode || $('mailbox-fields').hidden;
   $('account-submit').textContent = signup ? '开始注册' : intent === 'signin' ? '登录并导入' : '立即导入';
   updateMailbox();
@@ -47,7 +55,7 @@ export function continueJob(job) {
   $('account-name').value = job.name;
   $('account-email').value = job.email;
   $('account-intent').value = job.signup ? 'signup' : job.method === 'cookie' ? 'cookie' : 'signin';
-  if (job.method !== 'cookie') $('login-method').value = job.method;
+  if (job.signup && (job.method === 'mailbox' || job.method === 'email')) $('login-method').value = job.method;
   updateMethod();
   state.job = job.id;
   sessionStorage.setItem('capy-login-job', job.id);
@@ -64,9 +72,7 @@ export function openAccount(id = null) {
   $('account-name').value = account?.name || '';
   $('account-email').value = account?.email || '';
   updateMailboxProvider();
-  $('saved-mailbox-option').hidden = !account?.mailboxSaved;
   if (id) $('account-intent').value = 'signin';
-  if (account?.mailboxSaved) $('login-method').value = 'saved';
   $('account-fields').hidden = false;
   $('account-error').textContent = '';
   $('login-progress').textContent = '';
@@ -174,10 +180,14 @@ $('account-intent').addEventListener('change', updateMethod);
 $('signup-show').addEventListener('change', () => {
   $('signup-password').type = $('signup-show').checked ? 'text' : 'password';
 });
+$('login-show').addEventListener('change', () => {
+  $('login-password').type = $('login-show').checked ? 'text' : 'password';
+});
 $('account-dialog').addEventListener('close', () => {
   $('account-directory').replaceChildren();
   clearTimeout(pollTimer);
   clearSignupPassword();
+  clearLoginPassword();
   $('account-cookie').value = '';
   renderSignupProfile([]);
   renderLoginQR();
@@ -212,13 +222,17 @@ $('account-form').addEventListener('submit', async (event) => {
       if (intent === 'cookie') input.cookie = $('account-cookie').value.trim();
       else {
         input.email = $('account-email').value.trim();
-        if (intent === 'signup') input.signupPassword = $('signup-password').value;
-        if (method === 'mailbox') input.mailbox = mailboxInput(accountMailbox);
-        if (method === 'saved') input.useSavedMailbox = true;
+        if (intent === 'signup') {
+          input.signupPassword = $('signup-password').value;
+          if (method === 'mailbox') input.mailbox = mailboxInput(accountMailbox);
+        } else {
+          input.password = $('login-password').value;
+        }
       }
       job = await api('/account-login', input);
       clearMailboxSecrets();
       clearSignupPassword();
+      clearLoginPassword();
       $('account-cookie').value = '';
       state.job = job.id;
       sessionStorage.setItem('capy-login-job', job.id);

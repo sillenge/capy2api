@@ -19,10 +19,11 @@ import (
 
 const signupURL = "https://capy.ai/"
 
-// SignupTimeout leaves time for cleanup before Ant's five-minute instance limit.
-const SignupTimeout = 4*time.Minute + 45*time.Second
-
 var errSignupLoad = errors.New("官网页面加载失败")
+
+// ErrSignupRegistered is returned when the signup page reports that the email
+// address is already registered.
+var ErrSignupRegistered = errors.New("邮箱已完成注册")
 
 // Signup is supplied for one task over the supervisor pipe, never in the
 // browser command line, fixture, progress frames or stored service settings.
@@ -43,6 +44,14 @@ var signupPageSteps = []step{
 	{"form", "等待注册对话框并填写测试邮箱和独立注册密码"},
 	{"next", "点击一次 Continue"},
 	{"code_request", "等待官网验证码输入框，向主进程请求验证码"},
+}
+
+var onboardingSteps = []step{
+	{"workspace_for", "Who is this workspace for：选择 Just me 并点击 Continue"},
+	{"workspace_name", "What should we call you?：填写邮箱前缀并点击 Continue"},
+	{"subscription", "Bring a model subscription：点击 Continue"},
+	{"github", "Connect GitHub：点击 Skip"},
+	{"features", "A few things worth turning on：点击 Continue"},
 }
 
 //go:embed signup.js
@@ -83,8 +92,7 @@ func signupTab(ctx context.Context, port, bootstrap string) (*websocket.Conn, er
 	}
 }
 
-// Keep the same tab connection until Ant stops: disconnecting early could
-// restore network access to the offline review page.
+// Keep the same tab connection until Ant stops so page steps can be completed.
 type signupBrowser struct {
 	conn *websocket.Conn
 	seq  int
@@ -116,14 +124,27 @@ func (b *signupBrowser) call(method string, params map[string]any) (string, erro
 
 // Only an explicit wait means no action was taken. Never retry an ambiguous
 // evaluation: it may already have clicked the submit button.
-func (b *signupBrowser) evaluate(expression string) (bool, error) {
+func (b *signupBrowser) evaluateStatus(expression string) (string, error) {
 	value, err := b.call("Runtime.evaluate", map[string]any{
 		"expression": expression, "returnByValue": true, "userGesture": true,
 	})
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	switch value {
+	case "done", "wait", "stop", "registered", "load_error":
+		return value, nil
+	default:
+		return "", errors.New("注册页面状态异常")
+	}
+}
+
+func (b *signupBrowser) evaluate(expression string) (bool, error) {
+	status, err := b.evaluateStatus(expression)
+	if err != nil {
+		return false, err
+	}
+	switch status {
 	case "done":
 		return true, nil
 	case "wait":
@@ -140,23 +161,36 @@ func (b *signupBrowser) runSignupPage(ctx context.Context, bootstrap string, sig
 	if _, err := b.evaluate(`location.replace("` + signupURL + `sign-up"); "done"`); err != nil {
 		return err
 	}
-	for _, step := range signupPageSteps {
-		var account *Signup
-		if step.name == "form" || step.name == "next" {
-			account = signup
-		}
-		args, err := json.Marshal(map[string]any{"step": step.name, "site": signupURL, "bootstrap": bootstrap, "account": account})
+	return b.runPageSteps(ctx, signup, signupPageSteps, bootstrap, stopped, emit)
+}
+
+func (b *signupBrowser) runOnboarding(ctx context.Context, bootstrap string, signup *Signup, stopped <-chan struct{}, emit func(string) error) error {
+	return b.runPageSteps(ctx, signup, onboardingSteps, bootstrap, stopped, emit)
+}
+
+func (b *signupBrowser) runPageSteps(ctx context.Context, signup *Signup, steps []step, bootstrap string, stopped <-chan struct{}, emit func(string) error) error {
+	for _, step := range steps {
+		args, err := json.Marshal(map[string]any{"step": step.name, "site": signupURL, "bootstrap": bootstrap, "account": signup})
 		if err != nil {
 			return err
 		}
 		expr := "(" + signupScript + ")(" + string(args) + ")"
 		for {
-			done, err := b.evaluate(expr)
+			status, err := b.evaluateStatus(expr)
 			if err != nil {
 				return err
 			}
-			if done {
+			if status == "registered" {
+				return ErrSignupRegistered
+			}
+			if status == "done" {
 				break
+			}
+			if status == "load_error" {
+				return errSignupLoad
+			}
+			if status != "wait" {
+				return errors.New("注册页面状态异常")
 			}
 			select {
 			case <-ctx.Done():
@@ -173,12 +207,7 @@ func (b *signupBrowser) runSignupPage(ctx context.Context, bootstrap string, sig
 	return nil
 }
 
-func (b *signupBrowser) fillOffline(code string) error {
-	if _, err := b.call("Network.emulateNetworkConditions", map[string]any{
-		"offline": true, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1,
-	}); err != nil {
-		return err
-	}
+func (b *signupBrowser) fillCode(code string) error {
 	args, err := json.Marshal(map[string]string{"step": "code_filled", "site": signupURL, "code": code})
 	if err != nil {
 		return err

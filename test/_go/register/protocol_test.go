@@ -171,7 +171,7 @@ func TestSignupIsolation(t *testing.T) {
 		for _, step := range cfg.steps() {
 			names = append(names, step.name)
 		}
-		want := "accepted ant created ready signup form next code_request code_received code_filled"
+		want := "accepted ant created ready signup form next code_request code_received code_filled workspace_for workspace_name subscription github features"
 		if mode == ModeWindow {
 			want += " review"
 		}

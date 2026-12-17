@@ -130,7 +130,7 @@ func (q *loginQueue) commit(j *loginJob, credentials *loginCredentials) error {
 		}
 		if j.mailbox != nil {
 			if err := q.runtime.engine.Store.db.putMailbox(tx, account.ID, mailboxDoc, j.mailbox); err != nil {
-				return errors.New("无法保存邮箱授权，请检查状态数据库")
+				return errors.New("无法保存邮箱凭据，请检查状态数据库")
 			}
 		}
 		account.Enabled = true

@@ -4,7 +4,6 @@ import { el, check, tick } from './helpers.js';
 import { testSettings } from './settings.js';
 import { testPreview } from './imports.js';
 import { testRegistration } from './registration.js';
-import { testBatchLogin, testFirstLogin } from './reconnect.js';
 import { testAutoMailbox } from './mailbox.js';
 
 function testTheme() {
@@ -38,9 +37,12 @@ async function testSessionReset() {
   const list = el('mail-account-list');
   check(list.textContent.includes('persist@example.test') && !list.textContent.includes('batch-one@example.test'), '重新登录恢复已保存邮箱，不恢复已移除邮箱');
   list.querySelector('[aria-label="选择 persist@example.test"]').nextElementSibling.click();
-  el('mail-info-button').click();
-  check(!el('mail-connect-saved').hidden && !el('mailbox-test-fields-refreshToken').value &&
-    !localStorage.getItem('capy-admin-mailbox-profiles'), '重新登录显示已保存授权入口，不回显令牌或保存本地副本');
+  await tick();
+  check(writes.at(-1).url === '/admin/api/mailbox-test' && writes.at(-1).body.mode === 'index' &&
+    writes.at(-1).body.email === 'persist@example.test' && !('mailbox' in writes.at(-1).body) &&
+    !('inboxId' in writes.at(-1).body), '重新登录后直接使用保存的令牌刷新邮箱');
+  check(el('mailbox-test-fields-refreshToken').value === '' && el('mailbox-test-fields-password').value === '' &&
+    !localStorage.getItem('capy-admin-mailbox-profiles'), '不回显令牌或保存本地副本');
 }
 
 try {
@@ -53,11 +55,9 @@ try {
   await testSettings(writes);
   writes.length = 0;
   await testPreview(writes);
-  await testRegistration(writes);
-  await testBatchLogin(writes);
-  await testMailboxFilter();
-  await testSessionReset();
-  await testFirstLogin(writes);
   await testAutoMailbox(writes);
+  await testRegistration(writes);
+  await testSessionReset();
+  await testMailboxFilter();
   await report('/result', { method: 'POST', body: 'PASS' });
 } catch (error) { await report('/result', { method: 'POST', body: error.message }); }

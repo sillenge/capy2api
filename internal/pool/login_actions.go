@@ -2,9 +2,8 @@ package pool
 
 type loginJobDetail struct {
 	jobView
-	History          []loginProgressStep `json:"history"`
-	BrowserMailReady bool                `json:"browserMailReady,omitempty"`
-	BrowserLog       []string            `json:"browserLog,omitempty"`
+	History    []loginProgressStep `json:"history"`
+	BrowserLog []string            `json:"browserLog,omitempty"`
 }
 
 // job is called with q.mu held.
@@ -16,7 +15,7 @@ func (q *loginQueue) job(id string) (*loginJob, error) {
 	return j, nil
 }
 
-func (q *loginQueue) detail(id, sid string) (loginJobDetail, error) {
+func (q *loginQueue) detail(id, _ string) (loginJobDetail, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	j, err := q.job(id)
@@ -24,8 +23,7 @@ func (q *loginQueue) detail(id, sid string) (loginJobDetail, error) {
 		return loginJobDetail{}, err
 	}
 	return loginJobDetail{
-		BrowserMailReady: j.browserMailbox != nil && j.browserMailbox.sid == sid && j.browserMailbox.code != "" && j.view.State == "code" && !j.cancelled,
-		jobView:          j.view, History: append([]loginProgressStep(nil), j.history...),
+		jobView: j.view, History: append([]loginProgressStep(nil), j.history...),
 		BrowserLog: append([]string(nil), j.browserLog...),
 	}, nil
 }

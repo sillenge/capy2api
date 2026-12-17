@@ -46,7 +46,13 @@ func (q *loginQueue) pump() {
 		if j.view.State != "queued" {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(q.ctx, loginTTL)
+		var ctx context.Context
+		var cancel context.CancelFunc
+		if j.view.Method == browserTestMethod {
+			ctx, cancel = context.WithCancel(q.ctx)
+		} else {
+			ctx, cancel = context.WithTimeout(q.ctx, loginTTL)
+		}
 		j.cancel = cancel
 		j.view.State, j.view.Message = "working", "正在准备任务"
 		if j.view.Method == browserTestMethod {
@@ -79,7 +85,7 @@ func (q *loginQueue) finish(j *loginJob, state, message string) {
 		j.recordProgress(j.view.Progress.Stage, state, message)
 	}
 	j.expires = time.Now().Add(loginTTL)
-	j.input, j.cookie, j.mailbox, j.signupPassword, j.qr = nil, nil, nil, nil, nil
+	j.input, j.cookie, j.mailbox, j.signupPassword, j.password, j.qr = nil, nil, nil, nil, nil, nil
 	// commit() has already enabled and cleared a successful account. All
 	// other terminal states deliberately remain visible on the account row.
 	if state != "complete" && j.view.Method != browserTestMethod {

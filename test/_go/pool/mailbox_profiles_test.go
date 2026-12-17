@@ -60,7 +60,7 @@ func TestMailboxProfilesRoundTrip(t *testing.T) {
 	if json.Unmarshal([]byte(request(mailboxProfilesDoc, "", 200)), &list) != nil || len(list) != 1 || list[0].User != user || !list[0].HasRefreshToken {
 		t.Fatal("missing or duplicate imported profile after restart")
 	}
-	request("mailbox-test", `{"mode":"index","email":"inbox@example.test","remember":true,"useSavedToken":true,"mailbox":{"host":"other.example.test"}}`, 400)
+	request("mailbox-test", `{"mode":"index","email":"missing@example.test"}`, 409)
 	check := func(token string) string {
 		t.Helper()
 		cfg, err := db.savedOutlookMailbox(user)

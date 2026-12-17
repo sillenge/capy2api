@@ -146,13 +146,12 @@ func (a *admin) importMailboxProfiles(w http.ResponseWriter, r *http.Request) er
 
 func (a *admin) removeMailboxProfiles(w http.ResponseWriter, r *http.Request) error {
 	var input struct {
-		Users    []string
-		InboxIDs []string
+		Users []string
 	}
 	if err := readInput(w, r, 1<<20, &input); err != nil {
 		return err
 	}
-	if len(input.Users) == 0 || len(input.Users) > 10050 || len(input.InboxIDs) > 50 {
+	if len(input.Users) == 0 || len(input.Users) > 10050 {
 		return reject(400, "请选择要移除的邮箱")
 	}
 	remove := make(map[string]bool, len(input.Users))
@@ -182,7 +181,6 @@ func (a *admin) removeMailboxProfiles(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
-	a.revokeInboxes(adminSessionID(r), input.InboxIDs)
 	writeOK(w)
 	return nil
 }
@@ -224,4 +222,18 @@ func (db *stateDB) rotateMailboxToken(doc, previous, next string) error {
 		}
 		return db.putMailbox(tx, "", doc, next)
 	})
+}
+
+// Keep the encrypted token in a saved Outlook profile current. A late refresh
+// must not recreate a removed token or overwrite a newer import.
+func (a *admin) trackMailboxRefresh(reader *mailboxReader, tokenDoc string) *error {
+	var err error
+	if tokenDoc == "" {
+		return &err
+	}
+	previous := reader.cfg.RefreshToken
+	reader.onRefresh = func(updated *mailboxConfig) {
+		err = a.db.rotateMailboxToken(tokenDoc, previous, updated.RefreshToken)
+	}
+	return &err
 }

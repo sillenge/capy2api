@@ -70,6 +70,10 @@ func TestMailboxBatchFormats(t *testing.T) {
 	if cfg := inputs[2].normalizedMailbox; cfg.Auth != "oauth2" || cfg.Password != "" || cfg.RefreshToken != "refresh" || cfg.Tenant != "common" {
 		t.Fatal("OAuth batch lost settings")
 	}
+	wrapped, _, err := parseMailboxImport("wrapped@outlook.com----ignored----id----M.Ctoken$$\r\nD*continued", nil)
+	if err != nil || len(wrapped) != 1 || wrapped[0].normalizedMailbox.RefreshToken != "M.Ctoken$$D*continued" {
+		t.Fatalf("wrapped Refresh Token was not joined: %v", err)
+	}
 	longEmail := strings.Repeat("a", 64) + "@" + strings.Repeat("b", 30) + ".com"
 	inputs, _, err = parseMailboxImport(fmt.Sprintf(`[{"email":%q,"mailbox":{"password":"s","folders":["INBOX","Junk"]}}]`, longEmail), mailboxInputMap(t, `{"host":"mail.example.com", "port":1993, "folders":"INBOX"}`))
 	if err != nil || len(inputs[0].Name) != 80 || inputs[0].normalizedMailbox.Host != "mail.example.com" || inputs[0].normalizedMailbox.Port != 1993 || !reflect.DeepEqual(inputs[0].normalizedMailbox.Folders, []string{"INBOX", "Junk"}) {

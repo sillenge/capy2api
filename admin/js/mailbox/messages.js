@@ -10,10 +10,9 @@ export function bindMessages(load, changeView) {
 export const indexFilter = $('mail-index-filter');
 export const indexSearch = $('mail-index-search');
 export function syncActiveInbox() {
-  const id = mailIndexes.get(inbox.selected)?.inboxId;
-  inbox.active = inbox.view === 'inbox' && id ? { inboxId: id } : null;
+  const box = mailIndexes.get(inbox.selected);
+  inbox.active = inbox.view === 'inbox' && box?.hasRefreshToken ? { email: box.user } : null;
   $('mail-index-refresh').hidden = !inbox.active;
-  $('mail-index-config').hidden = Boolean(inbox.active);
   $('mail-index-feedback').hidden = true;
 }
 
@@ -30,11 +29,10 @@ $('mail-close').addEventListener('click', () => {
 });
 
 function openMessage(mail) {
-  if (inbox.controller || inbox.batch) return;
+  if (inbox.controller) return;
   if (!inbox.active) {
-    onChangeMailView('info');
-    $('mailbox-test-error').textContent = '请重新连接当前邮箱，再打开邮件。';
-    $('mailbox-test-email').focus();
+    $('mail-index-feedback').hidden = false;
+    $('mail-index-feedback').textContent = '请先为当前邮箱导入带 Refresh Token 的 Outlook 邮箱。';
     return;
   }
   $('mail-index-rows').hidden = true;
@@ -54,7 +52,7 @@ export function renderMailIndex() {
   rows.replaceChildren();
   const box = mailIndexes.get(inbox.selected);
   if (!box?.messages) {
-    $('mail-index-count').textContent = box?.inboxId ? '点击「刷新邮件」查看最新收件箱。' : '请前往「邮箱信息」配置并连接邮箱。';
+    $('mail-index-count').textContent = box?.hasRefreshToken ? '点击「刷新邮件」查看最新收件箱。' : '请先导入带 Refresh Token 的 Outlook 邮箱。';
     return;
   }
   const search = indexSearch.value.trim().toLowerCase();
@@ -80,10 +78,9 @@ export function renderMailIndex() {
   $('mail-index-count').textContent = `显示 ${rows.childElementCount} / ${box.messages.length} 封 · 更新于 ${formatDate(box.updated)}`;
 }
 $('mail-index-refresh').addEventListener('click', () => {
-  if (!inbox.active?.inboxId || inbox.controller || inbox.batch) return;
+  if (!inbox.active || inbox.controller) return;
   clearMailDetail();
   onLoadMailbox({ ...inbox.active, mode: 'index' });
 });
-$('mail-index-config').addEventListener('click', () => onChangeMailView('info'));
 indexSearch.addEventListener('input', renderMailIndex);
 indexFilter.addEventListener('change', renderMailIndex);

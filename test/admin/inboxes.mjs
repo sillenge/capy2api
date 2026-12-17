@@ -15,38 +15,10 @@ export async function testInboxes({ test, request, store, base, cookie, csrf }) 
     assert.equal(response.headers.get('cache-control'), 'no-store');
     return response;
   };
-  await test('管理会话记住邮箱、复用时禁止改写服务地址，新邮件通知不读取内容，移除后失效', async () => {
-    const secret = 'temporary-inbox-password';
-    const email = 'remember@example.test';
-    const mb = await mailboxFixture({ acceptLogin: command => command.endsWith(`"${secret}"`) });
-    const run = async input => {
-      const text = await (await startMailboxTest(input)).text();
-      assert.ok(!text.includes(secret));
-      return JSON.parse(text.trim().split('\n').at(-1));
-    };
-    try {
-      const mailbox = { host: '127.0.0.1', port: mb.port, password: secret };
-      const initial = await run({ mode: 'index', email, mailbox, remember: true });
-      assert.equal(initial.type, 'complete');
-      const { inboxId } = initial;
-      assert.ok(inboxId);
-      const profiles = (await request('/inboxes')).value;
-      assert.equal(profiles.length, 1);
-      assert.equal(profiles[0].inboxId, inboxId);
-      assert.equal(profiles[0].user, email);
-      assert.ok(!JSON.stringify(profiles).includes(secret));
-      assert.equal((await run({ mode: 'index', inboxId })).inboxId, inboxId);
-      await request('/mailbox-test', { mode: 'index', inboxId, mailbox: { host: 'example.test' } }, { status: 400 });
-      await request('/mailbox-test', { mode: 'wait', inboxId }, { status: 400 });
-      mb.messages.push(Buffer.from('Subject: private-subject\r\n\r\nprivate-content'));
-      const arrival = await run({ mode: 'notify', inboxId });
-      assert.deepEqual(Object.keys(arrival).sort(), ['message', 'type']);
-      assert.match(arrival.message, /有新邮件/);
-      assert.ok(!mb.commands.some(command => /FETCH|SEARCH/.test(command)));
-      await request(`/inboxes/${inboxId}/forget`, {});
-      assert.deepEqual((await request('/inboxes')).value, []);
-      await request('/mailbox-test', { mode: 'index', inboxId }, { status: 409 });
-    } finally { await mb.close(); }
+  await test('邮箱读取不再创建会话授权，未保存 Outlook 令牌时直接提示', async () => {
+    await request('/inboxes', undefined, { status: 404 });
+    await request('/inboxes/test/forget', {}, { status: 404 });
+    await request('/mailbox-test', { mode: 'index', email: 'saved-token-required@example.test' }, { status: 409 });
   });
   await test('邮箱接码测试验证权限并区分 TLS、IMAP 认证及文件夹阶段', async () => {
     const mb = await mailboxFixture({ acceptLogin: (command) => command.endsWith('"valid-app-password"'), acceptFolder: (command) => command === 'EXAMINE "INBOX"' });

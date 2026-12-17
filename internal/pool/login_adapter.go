@@ -74,11 +74,11 @@ func (q *loginQueue) authenticate(ctx context.Context, j *loginJob) (*loginCrede
 		}
 	}()
 	input := json.NewEncoder(stdin)
-	if err := input.Encode(map[string]any{"type": "start", "email": j.view.Email, "cookie": j.cookie, "mailbox": j.mailbox, "signupPassword": j.signupPassword}); err != nil {
+	if err := input.Encode(map[string]any{"type": "start", "email": j.view.Email, "cookie": j.cookie, "mailbox": j.mailbox, "signupPassword": j.signupPassword, "password": j.password}); err != nil {
 		return nil, errors.New("无法向登录进程发送请求")
 	}
 	q.mu.Lock()
-	j.input, j.cookie, j.signupPassword = input, nil, nil
+	j.input, j.cookie, j.signupPassword, j.password = input, nil, nil, nil
 	q.mu.Unlock()
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
@@ -158,14 +158,14 @@ func (q *loginQueue) applyLoginEvent(j *loginJob, ev loginEvent) error {
 	case "mailbox":
 		mail, err := normalizeMailbox(ev.Mailbox, j.view.Email)
 		if err != nil {
-			return errors.New("邮箱授权刷新结果无效")
+			return errors.New("邮箱凭据刷新结果无效")
 		}
 		// Persist rotation immediately only when the job used the saved grant:
 		// the old refresh token may already be revoked by the mail provider.
 		if j.usesSavedMailbox {
 			db := q.runtime.engine.Store.db
 			if err = db.putMailbox(db, j.account.ID, mailboxDoc, mail); err != nil {
-				return errors.New("保存邮箱授权失败，请检查状态数据库")
+				return errors.New("保存邮箱凭据失败，请检查状态数据库")
 			}
 		}
 		j.mailbox = mail

@@ -83,3 +83,29 @@ func TestRemovedBrowserTargetRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserMailboxCodeAutoFillsWithoutManualReply(t *testing.T) {
+	q := newLoginQueue(context.Background(), &runtime{browser: &register.Config{}})
+	q.active = loginParallelism
+	defer q.close()
+	mailCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	j := &loginJob{
+		view:           jobView{State: "code", Prompt: &loginPrompt{Strategy: "email_code"}},
+		browserMailbox: &browserTestMailbox{ctx: mailCtx, cancel: cancel},
+	}
+	var sent string
+	j.browserReply = func(code string) error { sent = code; return nil }
+	q.mu.Lock()
+	outcome := q.autoFillBrowserCode(j, j.browserMailbox, "012345")
+	q.mu.Unlock()
+	if sent != "012345" || outcome != "已识别最新六位验证码：012345，已自动填入" {
+		t.Fatalf("code was not auto-filled: sent %q, outcome %q", sent, outcome)
+	}
+	if j.view.State != "working" || j.view.Prompt != nil || j.browserReply != nil {
+		t.Fatalf("job did not leave manual wait state: %+v", j.view)
+	}
+	if mailCtx.Err() == nil {
+		t.Fatal("mailbox lookup was not stopped after filling")
+	}
+}

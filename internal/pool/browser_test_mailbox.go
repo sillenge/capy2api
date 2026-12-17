@@ -4,28 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
-
-	"capy-proxy/internal/server"
 )
 
-// The cursor is an immutable snapshot of the inbox at task creation. A later
-// inbox refresh must not move the cutoff past this task's verification mail.
 type browserTestMailbox struct {
-	admin        *admin
-	sid, inboxID string
-	cursor       map[string]folderCursor
-	since        time.Time
-	ctx          context.Context
-	cancel       context.CancelFunc
-	code         string // guarded by the queue lock; never part of the log
+	admin  *admin
+	email  string
+	since  time.Time
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func (j *loginJob) stopBrowserMailbox() {
 	if mail := j.browserMailbox; mail != nil && mail.cancel != nil {
 		mail.cancel()
-		mail.code = ""
 	}
 }
 
@@ -34,7 +26,7 @@ func (j *loginJob) stopBrowserMailbox() {
 func (q *loginQueue) startBrowserMailbox(task context.Context, j *loginJob) <-chan struct{} {
 	mail := j.browserMailbox
 	if mail == nil {
-		j.appendBrowserLog("邮箱取码 · 未绑定已授权邮箱，跳过登录")
+		j.appendBrowserLog("邮箱取码 · 未绑定已保存令牌的 Outlook 邮箱，跳过登录")
 		return nil
 	}
 	mail.ctx, mail.cancel = context.WithCancel(task)
@@ -44,15 +36,15 @@ func (q *loginQueue) startBrowserMailbox(task context.Context, j *loginJob) <-ch
 		log := func(text string) { q.logBrowser(j, "邮箱取码 · "+text) }
 		code, outcome := mail.lookup(log)
 		q.mu.Lock()
-		switch {
-		case task.Err() == context.DeadlineExceeded:
-			outcome = "浏览器测试总超时，停止邮箱检查"
-		case j.view.State != "code":
-			outcome = "已回复测试码，停止邮箱检查"
-		case mail.ctx.Err() != nil:
-			outcome = "邮箱检查已取消"
-		default:
-			mail.code = code
+		if code != "" {
+			outcome = q.autoFillBrowserCode(j, mail, code)
+		} else {
+			switch {
+			case j.view.State != "code":
+				outcome = "已回复测试码，停止邮箱检查"
+			case mail.ctx.Err() != nil:
+				outcome = "邮箱检查已取消"
+			}
 		}
 		line := j.appendBrowserLog("邮箱取码 · " + outcome)
 		q.mu.Unlock()
@@ -61,19 +53,38 @@ func (q *loginQueue) startBrowserMailbox(task context.Context, j *loginJob) <-ch
 	return done
 }
 
+// autoFillBrowserCode sends a successfully fetched mailbox code back to the
+// browser worker so it can fill the OTP field without a manual reply. q.mu must be held.
+func (q *loginQueue) autoFillBrowserCode(j *loginJob, mail *browserTestMailbox, code string) string {
+	if j.view.State != "code" {
+		return "已回复测试码，停止邮箱检查"
+	}
+	if mail.ctx.Err() != nil {
+		return "邮箱检查已取消"
+	}
+	reply := j.browserReply
+	if reply == nil {
+		return "页面不在等待验证码，未自动填入"
+	}
+	j.view.State, j.view.Prompt = "working", nil
+	j.view.Message = "正在填入邮箱验证码"
+	if err := reply(code); err != nil {
+		j.view.State, j.view.Prompt, j.view.Message = "code", &loginPrompt{Strategy: "email_code"}, "自动填入邮箱验证码失败，请手动回复"
+		return "已识别最新六位验证码：" + code + "，自动填入失败，请手动回复六位测试数字"
+	}
+	j.browserReply = nil
+	j.stopBrowserMailbox()
+	return "已识别最新六位验证码：" + code + "，已自动填入"
+}
+
 func (m *browserTestMailbox) lookup(log func(string)) (string, string) {
 	a := m.admin
-	grant, err := a.inboxSnapshot(m.sid, m.inboxID)
+	cfg, err := a.db.savedOutlookMailbox(m.email)
 	if err != nil {
-		return "", "邮箱授权已失效，未尝试登录；请重新授权后再测试"
+		return "", "没有已保存的 Outlook Refresh Token，未尝试登录"
 	}
 	if m.since.IsZero() {
 		return "", "缺少本次注册的提交时间，未尝试登录"
-	}
-	for _, folder := range grant.cfg.Folders {
-		if cursor := m.cursor[folder]; cursor.next == 0 || cursor.validity == "" {
-			return "", "缺少收信基线，未尝试登录；请刷新收件箱后重新测试"
-		}
 	}
 	select {
 	case a.mailboxTestSlots <- struct{}{}:
@@ -83,18 +94,13 @@ func (m *browserTestMailbox) lookup(log func(string)) (string, string) {
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	defer cancel()
-	stop := context.AfterFunc(grant.ctx, cancel)
-	defer stop()
-	if grant.ctx.Err() != nil {
-		return "", "邮箱授权已失效，未尝试登录"
-	}
 	if ctx.Err() != nil {
 		return "", "邮箱检查已取消"
 	}
-	reader := newMailboxReader(ctx, &grant.cfg, nil)
+	reader := newMailboxReader(ctx, cfg, nil)
 	reader.proxies = a.proxyStore
 	defer reader.Close()
-	rotationErr := a.trackMailboxRefresh(reader, m.sid, m.inboxID)
+	rotationErr := a.trackMailboxRefresh(reader, cfg.tokenDoc)
 	stage := ""
 	opened := make(map[string]bool)
 	read := false
@@ -102,7 +108,7 @@ func (m *browserTestMailbox) lookup(log func(string)) (string, string) {
 		stage = step
 		switch step {
 		case "tcp":
-			log("正在连接 IMAP 服务器，准备登录已授权邮箱")
+			log("正在连接 IMAP 服务器，准备登录已保存令牌的 Outlook 邮箱")
 		case "oauth":
 			log("正在刷新 Microsoft OAuth2 授权")
 		case "auth":
@@ -110,7 +116,7 @@ func (m *browserTestMailbox) lookup(log func(string)) (string, string) {
 		case "folder_opened":
 			if !opened[folder] {
 				opened[folder] = true
-				log(fmt.Sprintf("已只读打开收信文件夹（%d/%d）", len(opened), len(grant.cfg.Folders)))
+				log(fmt.Sprintf("已只读打开收信文件夹（%d/%d）", len(opened), len(cfg.Folders)))
 			}
 		case "message_read":
 			if !read {
@@ -120,9 +126,6 @@ func (m *browserTestMailbox) lookup(log func(string)) (string, string) {
 		}
 	}
 	if err := reader.Connect(); err != nil {
-		if grant.ctx.Err() != nil {
-			return "", "邮箱授权已失效，停止邮箱检查"
-		}
 		reason := map[string]string{
 			"tcp":      "连接 IMAP 服务器失败，请检查主机、端口和网络",
 			"tls":      "IMAP TLS 握手失败，请检查证书和端口",
@@ -134,11 +137,7 @@ func (m *browserTestMailbox) lookup(log func(string)) (string, string) {
 	}
 	log("邮箱登录成功，开始只读检查收信文件夹")
 	if *rotationErr != nil {
-		return "", "未能保存更新后的邮箱授权，请检查数据库并重新授权"
-	}
-	for _, folder := range grant.cfg.Folders {
-		cursor := m.cursor[folder]
-		reader.baselines[folder], reader.validity[folder] = cursor.next, cursor.validity
+		return "", "未能保存更新后的 Outlook Refresh Token，请检查数据库并重新导入邮箱"
 	}
 	reader.since = m.since
 	var last mailboxScan
@@ -154,10 +153,7 @@ func (m *browserTestMailbox) lookup(log func(string)) (string, string) {
 				scan.Seen, scan.WrongRecipient, scan.Stale, scan.TooLarge, scan.NotVerification, scan.NoCode, scan.ReadErrors))
 		}
 	}
-	result, err := reader.waitVerification(grant.cfg.User, true)
-	if grant.ctx.Err() != nil {
-		return "", "邮箱授权已失效，停止邮箱检查"
-	}
+	result, err := reader.waitVerification(cfg.User, true)
 	if errors.Is(err, errMailboxWaitTimeout) {
 		return "", "邮箱等待超时，未找到符合本次注册的六位验证码"
 	}
@@ -165,28 +161,5 @@ func (m *browserTestMailbox) lookup(log func(string)) (string, string) {
 		// waitVerification only returns fixed diagnostics or context errors.
 		return "", err.Error()
 	}
-	return result.Code, "已识别最新六位验证码（未提交；数字不写入日志）"
-}
-
-// This endpoint only reads a result. It cannot start another mailbox lookup.
-func (a *admin) browserMailCode(w http.ResponseWriter, r *http.Request) error {
-	sid := adminSessionID(r)
-	q := a.jobs
-	q.mu.Lock()
-	j := q.byID[r.PathValue("id")]
-	var code, inboxID string
-	if j != nil && j.view.State == "code" && !j.cancelled {
-		if m := j.browserMailbox; m != nil && m.sid == sid && m.ctx != nil && m.ctx.Err() == nil {
-			code, inboxID = m.code, m.inboxID
-		}
-	}
-	q.mu.Unlock()
-	if code == "" {
-		return reject(409, "当前任务没有可显示的邮箱验证码")
-	}
-	if _, err := a.inboxSnapshot(sid, inboxID); err != nil {
-		return err
-	}
-	server.JSON(w, http.StatusOK, map[string]string{"code": code})
-	return nil
+	return result.Code, "已识别最新六位验证码"
 }

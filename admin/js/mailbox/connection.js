@@ -1,8 +1,8 @@
 import { $ } from '../ui.js';
-import { inbox, inboxKey, mailIndexes } from './profiles.js';
+import { inbox, mailIndexes } from './profiles.js';
 import { recordMailboxFailure } from './status.js';
-import { mailboxField, mailboxInput, testMailbox } from './fields.js';
-import { renderMailboxList, updateMailSelection } from './list.js';
+import { mailboxInput, testMailbox } from './fields.js';
+import { renderMailboxList } from './list.js';
 import { streamMailbox } from '../api.js';
 
 let onAcceptMailIndex;
@@ -22,20 +22,11 @@ export function clearMailboxTestResult() {
 }
 
 export function syncConnectionControls() {
-  const running = Boolean(inbox.controller || inbox.batch);
-  const prompting = Boolean(inbox.batch?.onLogin);
-  const formLocked = prompting ? Boolean(inbox.controller) : running;
+  const running = Boolean(inbox.controller);
   $('mail-index-refresh').disabled = running;
-  $('mail-index-config').disabled = running;
-  $('mailbox-test-config').disabled = formLocked;
-  $('mailbox-test-submit').disabled = formLocked;
-  $('mail-connect-saved').disabled = formLocked;
-  $('mailbox-test-stop').hidden = !inbox.controller || prompting;
-  $('mail-login-prompt').hidden = !prompting;
-  $('mail-login-skip').disabled = formLocked;
-  if (inbox.view === 'info') $('mailbox-test-submit').textContent = prompting ? '登录并继续' : '连接并打开收件箱';
-  mailboxField('user', testMailbox).readOnly = prompting;
-  updateMailSelection();
+  $('mailbox-test-config').disabled = running;
+  $('mailbox-test-submit').disabled = running;
+  $('mailbox-test-stop').hidden = !running;
 }
 
 export function stopConnection() {
@@ -50,10 +41,10 @@ export function stopConnection() {
 $('mailbox-test-stop').addEventListener('click', () => {
   stopConnection();
   $('mailbox-test-send-hint').hidden = true;
-  $('mailbox-test-status').textContent = inbox.view === 'info' ? '已停止连接' : '测试已停止';
+  $('mailbox-test-status').textContent = '测试已停止';
 });
 
-function renderMailboxTestEvent(event, useSavedToken, automatic) {
+function renderMailboxTestEvent(event, automatic) {
   if (event.type === 'stage') {
     const item = document.createElement('li');
     item.textContent = event.folder ? `${event.message}：${event.folder}` : event.message;
@@ -71,7 +62,7 @@ function renderMailboxTestEvent(event, useSavedToken, automatic) {
   } else if (event.type === 'complete') {
     $('mailbox-test-send-hint').hidden = true;
     $('mailbox-test-status').textContent = event.folder ? `${event.message} 收信文件夹：${event.folder}` : event.message;
-    if (event.index) onAcceptMailIndex(event.index, event.inboxId, useSavedToken, automatic);
+    if (event.index) onAcceptMailIndex(event.index, automatic);
     if (event.detail) {
       $('mail-subject').textContent = event.detail.subject || '（无主题）';
       $('mail-body').textContent = event.detail.text || '此邮件没有可显示的文本正文。';
@@ -84,7 +75,7 @@ function renderMailboxTestEvent(event, useSavedToken, automatic) {
     if (showQR) $('mailbox-test-qr').src = `data:${event.qrType};base64,${event.qr}`;
   } else if (event.type === 'error') {
     $('mailbox-test-send-hint').hidden = true;
-    $('mailbox-test-status').textContent = inbox.view === 'info' ? '邮箱连接失败' : '测试未通过';
+    $('mailbox-test-status').textContent = '测试未通过';
     if (!$('mail-detail').hidden) $('mail-body').textContent = event.message;
     if (inbox.view === 'inbox') {
       $('mail-index-feedback').hidden = false;
@@ -93,23 +84,17 @@ function renderMailboxTestEvent(event, useSavedToken, automatic) {
     $('mailbox-test-error').textContent = event.folder ? `${event.message}（${event.folder}）` : event.message;
   }
 }
-$('mail-connect-saved').addEventListener('click', () => {
-  if (inbox.view !== 'info') return;
-  loadMailbox({ email: $('mailbox-test-email').value, mode: 'index', remember: true, useSavedToken: true });
-});
 $('mailbox-test-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (inbox.view === 'inbox') return;
-  const info = inbox.view === 'info';
-  loadMailbox({ email: $('mailbox-test-email').value, mode: info ? 'index' : $('mailbox-test-mode').value, remember: info, mailbox: mailboxInput(testMailbox) });
+  loadMailbox({ email: $('mailbox-test-email').value, mode: $('mailbox-test-mode').value, mailbox: mailboxInput(testMailbox) });
 });
 
-export async function loadMailbox(payload, { automatic = false, savedLogin } = {}) {
-  const onLogin = inbox.batch?.onLogin;
-  if (inbox.controller || (inbox.batch && !onLogin)) return;
+export async function loadMailbox(payload, { automatic = false } = {}) {
+  if (inbox.controller) return;
   const key = inbox.selected;
   const box = mailIndexes.get(key);
-  if (onLogin && (inbox.view !== 'info' || !payload.remember || payload.email !== box?.user || payload.mailbox?.user)) return;
+  if (payload.mode === 'index' && (!box || !box.hasRefreshToken)) return;
   const controller = new AbortController();
   inbox.controller = controller;
   let outcome = 'failed';
@@ -119,45 +104,29 @@ export async function loadMailbox(payload, { automatic = false, savedLogin } = {
     renderMailboxList();
   }
   clearMailboxTestResult();
-  function showInboxProgress() {
+  if (inbox.view === 'inbox' && payload.mode === 'index') {
     $('mail-index-feedback').hidden = false;
-    $('mail-index-feedback').textContent = payload.useSavedToken ? '正在登录邮箱并刷新邮件…' : '正在刷新邮件…';
+    $('mail-index-feedback').textContent = '正在使用已保存的 Outlook 令牌刷新邮件…';
   }
-  if (inbox.view === 'inbox' && payload.mode === 'index') showInboxProgress();
+  if (inbox.view !== 'inbox') $('mailbox-test-status').textContent = '正在启动测试…';
   syncConnectionControls();
-  if (inbox.view !== 'inbox') $('mailbox-test-status').textContent = inbox.view === 'info' ? '正在连接邮箱…' : '正在启动测试…';
-  const readMailbox = () => streamMailbox(payload, controller.signal, event => {
-    if (controller.signal.aborted) return;
-    if ((onLogin || automatic) && event.type === 'complete') {
-      if (!event.inboxId || event.index?.user?.toLowerCase() !== box.user.toLowerCase() ||
-          (payload.inboxId && event.inboxId !== payload.inboxId) ||
-          (box.host && inboxKey(event.index) !== key)) throw new Error('未收到对应邮箱的邮件列表');
-    }
-    if (tracked && event.type === 'error') recordMailboxFailure(key, event, payload.inboxId);
-    renderMailboxTestEvent(event, payload.useSavedToken, automatic);
-    if (event.type === 'complete') outcome = 'success';
-  });
   try {
-    try { await readMailbox(); }
-    catch (error) {
-      if (!savedLogin || error.status !== 409 || controller.signal.aborted) throw error;
-      recordMailboxFailure(key, error, payload.inboxId);
-      payload = savedLogin;
-      showInboxProgress();
-      await readMailbox();
-    }
+    await streamMailbox(payload, controller.signal, event => {
+      if (controller.signal.aborted) return;
+      if (automatic && event.type === 'complete' && event.index && box &&
+          event.index.user?.toLowerCase() !== box.user.toLowerCase()) {
+        throw new Error('未收到对应邮箱的邮件列表');
+      }
+      if (tracked && event.type === 'error') recordMailboxFailure(key, event);
+      renderMailboxTestEvent(event, automatic);
+      if (event.type === 'complete') outcome = 'success';
+    });
   } catch (error) {
     if (controller.signal.aborted) return;
-    const disconnected = payload.inboxId && error.status === 409;
-    if (tracked || disconnected) {
-      recordMailboxFailure(key, error, payload.inboxId);
-      if (!tracked) renderMailboxList();
-    }
-    renderMailboxTestEvent({ type: 'error', message: disconnected ? '邮箱未连接，请在「邮箱信息」中重新连接。' : error.message });
+    if (tracked) recordMailboxFailure(key, error);
+    renderMailboxTestEvent({ type: 'error', message: error.message }, automatic);
   } finally {
-    if (inbox.controller === controller) {
-      stopConnection();
-      onLogin?.(outcome);
-    }
+    if (inbox.controller === controller) stopConnection();
   }
+  return outcome;
 }

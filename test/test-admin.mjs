@@ -33,7 +33,7 @@ let setupToken;
 let cookie = '';
 let csrf = '';
 let base;
-const mockState = { sessionEmail: 'friend@example.com', rejectEnroll: false, duplicateDevice: false };
+const mockState = { sessionEmail: 'friend@example.com', rejectEnroll: false, duplicateDevice: false, needsOnboarding: false, activeOrgId: 'org_admin', onboardingRequests: [] };
 let enrollCount = 0;
 let mailbox;
 const password = '  admin test password  ';
@@ -127,14 +127,27 @@ const mock = http.createServer(async (req, res) => {
     assert.deepEqual(form, { first_name: '小明', last_name: '李' });
     return reply(done());
   }
-  if (pathname === '/v1/client/sign_ins') return reply(signIn('needs_first_factor', {
-    supported_first_factors: [{ strategy: 'email_code', email_address_id: 'email_admin' }],
-  }));
+  if (pathname === '/v1/client/sign_ins') {
+    if (mockState.passwordIdentifier && form.identifier === mockState.passwordIdentifier) {
+      return reply(signIn('needs_first_factor', { supported_first_factors: [{ strategy: 'password' }] }));
+    }
+    return reply(signIn('needs_first_factor', {
+      supported_first_factors: [{ strategy: 'email_code', email_address_id: 'email_admin' }],
+    }));
+  }
   if (pathname.endsWith('/prepare_first_factor')) {
     mockState.deliverCode?.();
     return reply(signIn('needs_first_factor'));
   }
   if (pathname.endsWith('/attempt_first_factor')) {
+    if (form.strategy === 'password') {
+      if (form.password !== mockState.accountPassword) {
+        res.statusCode = 422;
+        return reply({ errors: [{ code: 'form_password_incorrect', message: 'Incorrect password' }] });
+      }
+      res.setHeader('set-cookie', '__client=admin-auth-cookie; Path=/; HttpOnly');
+      return reply(signIn('complete', { created_session_id: 'sess_admin' }));
+    }
     if (form.code !== '123456') {
       res.statusCode = 422;
       return reply({ errors: [{ code: 'form_code_incorrect', message: 'Incorrect verification code' }] });
@@ -147,13 +160,41 @@ const mock = http.createServer(async (req, res) => {
     return reply({ response: { sessions: [{ id: 'sess_admin', status: 'active', user: { email_addresses: [{ email_address: mockState.sessionEmail }] } }] } });
   }
   if (pathname.endsWith('/tokens')) return reply({ jwt });
-  if (pathname === '/app/me') return reply({ orgId: 'org_admin' });
+  if (pathname === '/app/me') {
+    return reply(mockState.needsOnboarding
+      ? { orgId: null, onboardedAt: null }
+      : { orgId: mockState.activeOrgId, onboardedAt: '2024-01-01T00:00:00.000Z' });
+  }
+  if (pathname === '/app/organizations' && req.method === 'GET') {
+    return reply(mockState.needsOnboarding ? [] : [{ id: mockState.activeOrgId }]);
+  }
+  if (pathname === '/app/organizations' && req.method === 'POST') {
+    const body = JSON.parse(raw);
+    mockState.onboardingRequests.push({ path: pathname, body });
+    mockState.activeOrgId = 'org_new';
+    return reply({ id: 'org_new', name: body.name });
+  }
+  if (pathname === '/app/me/account/name' && req.method === 'PATCH') {
+    const body = JSON.parse(raw);
+    mockState.onboardingRequests.push({ path: pathname, body });
+    return reply({ firstName: body.firstName, lastName: body.lastName, primaryEmail: mockState.sessionEmail });
+  }
+  if (pathname === '/app/promotions/onboarding/complete' && req.method === 'POST') {
+    const body = JSON.parse(raw);
+    mockState.onboardingRequests.push({ path: pathname, body });
+    return reply({ orgId: body.orgId });
+  }
+  if (pathname === '/app/me/preferences' && req.method === 'PATCH') {
+    const body = JSON.parse(raw);
+    mockState.onboardingRequests.push({ path: pathname, body });
+    return reply({ preferredOrgId: body.preferredOrgId });
+  }
   if (pathname === '/app/devices/enroll') {
     if (mockState.rejectEnroll) { res.statusCode = 403; return reply({ message: 'Enrollment blocked' }); }
     const body = JSON.parse(raw);
     assert.equal(body.os, 'linux');
     enrollCount++;
-    return reply([{ orgId: 'org_admin', device: { id: `device-${mockState.duplicateDevice ? 1 : enrollCount}` }, token: 'private-device-token' }]);
+    return reply([{ orgId: mockState.activeOrgId, device: { id: `device-${mockState.duplicateDevice ? 1 : enrollCount}` }, token: 'private-device-token' }]);
   }
   res.statusCode = 404;
   reply({ message: 'Unexpected mock request' });
@@ -232,7 +273,8 @@ try {
     await request('/browser-test', { target: 'preview' }, { status: 409 });
     for (const mode of ['connect', 'wait']) await request('/mailbox-test', { email, mode }, { status: 409 });
     // Mail management still reaches normal form validation without developer mode.
-    await request('/mailbox-test', { email, mode: 'index' }, { status: 400 });
+    await request('/mailbox-test', { email: 'invalid', mode: 'index' }, { status: 400 });
+    await request('/mailbox-test', { email, mode: 'index' }, { status: 409 });
     await request('/settings', { ...initial, developerMode: 'true' }, { status: 400 });
     const saved = await request('/settings', { ...initial, developerMode: true });
     assert.equal(saved.value.developerMode, true);

@@ -9,7 +9,7 @@ import (
 )
 
 type mailboxConfig struct {
-	tokenDoc     string   // Internal reference for imported Outlook grants only.
+	tokenDoc     string   // Internal reference for imported Outlook tokens only.
 	Provider     string   `json:"provider"`
 	Host         string   `json:"host"`
 	Port         int      `json:"port"`
@@ -159,6 +159,33 @@ func normalizeMailbox(raw map[string]json.RawMessage, email string) (*mailboxCon
 
 // parseMailboxImport reports repeated addresses separately so the caller can
 // include them alongside duplicates already present in the account pool.
+func joinWrappedImportLines(source string) []string {
+	lines := strings.Split(source, "\n")
+	records := make([]string, 0, len(lines))
+	for _, raw := range lines {
+		line := strings.TrimSuffix(raw, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if len(records) > 0 {
+			previous := records[len(records)-1]
+			columns := len(strings.Split(previous, "----"))
+			if strings.Contains(previous, "\t") {
+				columns = len(strings.Split(previous, "\t"))
+			}
+			if columns >= 4 &&
+				!strings.Contains(trimmed, "----") && !strings.Contains(trimmed, "\t") &&
+				!emailAddress.MatchString(trimmed) {
+				records[len(records)-1] = previous + trimmed
+				continue
+			}
+		}
+		records = append(records, line)
+	}
+	return records
+}
+
 func parseMailboxImport(source string, defaults map[string]json.RawMessage) ([]loginInput, []duplicateLogin, error) {
 	if strings.TrimSpace(source) == "" || jsLen(source) > 1<<20 {
 		return nil, nil, reject(400, "请粘贴最多 100 个账号")
@@ -173,11 +200,7 @@ func parseMailboxImport(source string, defaults map[string]json.RawMessage) ([]l
 			return nil, nil, reject(400, "批量账号 JSON 格式错误")
 		}
 	} else {
-		for _, line := range strings.Split(source, "\n") {
-			line = strings.TrimSuffix(line, "\r")
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
+		for _, line := range joinWrappedImportLines(source) {
 			if len(rows) == 100 {
 				return nil, nil, reject(400, "每批可导入 1 至 100 个账号")
 			}

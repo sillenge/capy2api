@@ -50,7 +50,7 @@ export function updateMailbox(autoSelect = false) {
   settings.hidden = hide;
   for (const field of settings.querySelectorAll('input')) field.disabled = hide;
   if (autoSelect || (changed && mailboxField('user', accountMailbox).value)) selectMailboxAuth(accountMailbox, $('account-email'));
-  const active = $('account-intent').value !== 'cookie' && $('login-method').value === 'mailbox';
+  const active = $('account-intent').value === 'signup' && $('login-method').value === 'mailbox';
   updateMailboxFields(accountMailbox, active);
 }
 

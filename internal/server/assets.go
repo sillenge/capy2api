@@ -45,7 +45,6 @@ var adminScripts = []string{
 	"js/mailbox/list.js",
 	"js/mailbox/messages.js",
 	"js/mailbox/profiles.js",
-	"js/mailbox/reconnect.js",
 	"js/mailbox/status.js",
 	"js/mailbox/workspace.js",
 	"js/navigation.js",

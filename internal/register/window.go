@@ -45,7 +45,7 @@ func antCommand(ctx context.Context, cfg Config) (*exec.Cmd, error) {
 		}
 		chrome = exe
 	}
-	cmd := command(ctx, cfg.Server, "--temporary", "--root", cfg.Root, "--chrome", chrome)
+	cmd := command(ctx, cfg.Server, "--temporary", "--parent-managed-timeout", "--root", cfg.Root, "--chrome", chrome)
 	if cfg.Mode == ModeWindow {
 		withDisplay(cmd)
 	}

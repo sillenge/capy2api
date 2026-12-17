@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { until } from '../gateway-fixture.mjs';
-import { verificationMail, mailboxFixture } from '../mailbox-fixture.mjs';
 
 export async function testBrowser({ test, request, jobUntil, store, gateway, browserTest, browserSignup, base, cookie, csrf, mailbox, password }) {
   await test('浏览器测试强制鉴权、要求明确指定测试类型，默认禁用', async () => {
@@ -18,8 +17,7 @@ export async function testBrowser({ test, request, jobUntil, store, gateway, bro
     await request('/browser-test', { ...input, target: 'preview' }, { status: 400 });
     await request('/browser-test', { target: 'https://example.test/' }, { status: 400 });
     await request('/browser-test', { target: 'signup', ...input }, { status: 400 });
-    await request('/browser-test', { target: 'preview', inboxId: 'unused' }, { status: 400 });
-    await request('/jobs/missing/mail-code', undefined, { status: 409 });
+    await request('/jobs/missing/mail-code', undefined, { status: 404 });
     await request('/browser-test', { target: 'signup', ...input, signupPassword: '  ' }, { status: 400 });
     for (const target of ['', 'capy', 'preview']) {
       await request('/browser-test', { target, signupPassword: 'unexpected' }, { status: 400 });
@@ -31,27 +29,9 @@ export async function testBrowser({ test, request, jobUntil, store, gateway, bro
       await request('/browser-test', { target: 'preview', mode: 'window' }, { status: 409 });
     }
   });
-  if (browserSignup) await test('直达注册页，慢资源未完成时填写对话框，Continue 只点一次并离线填入测试码', async () => {
+  if (browserSignup) await test('直达注册页，慢资源未完成时填写对话框，填入测试码并完成引导', async () => {
     const { input, visits, navigations, dialogDelay, finishLoad, showCode } = browserSignup;
-    const mail = async payload => {
-      const response = await fetch(`${base}/admin/api/mailbox-test`, {
-        method: 'POST', signal: AbortSignal.timeout(10000),
-        headers: { 'content-type': 'application/json', 'x-capy-admin': '1', cookie, 'x-csrf-token': csrf },
-        body: JSON.stringify(payload),
-      });
-      assert.equal(response.headers.get('cache-control'), 'no-store');
-      assert.equal(response.status, 200);
-      const result = JSON.parse((await response.text()).trim().split('\n').at(-1));
-      assert.equal(result.type, 'complete', result.message);
-      return result;
-    };
-    mailbox.messages.push(verificationMail(input.email, '654321'));
-    const { inboxId } = await mail({ mode: 'index', remember: true, email: input.email,
-      mailbox: { host: '127.0.0.1', port: mailbox.port, password: 'local-mailbox-test' } });
-    assert.ok(inboxId);
-    await request('/browser-test', { ...input, email: 'other@example.test', inboxId }, { status: 400 });
-    const { value: job } = await request('/browser-test', { ...input, inboxId }, { status: 202 });
-    const lookup = `/jobs/${job.id}/mail-code`;
+    const { value: job } = await request('/browser-test', input, { status: 202 });
     assert.equal(job.browserSignup, true);
     const send = (code, status) => request(`/jobs/${job.id}/code`, { code }, { status });
     try {
@@ -64,84 +44,26 @@ export async function testBrowser({ test, request, jobUntil, store, gateway, bro
     await jobUntil(job.id, j => j.progress.stage === 'browser_code_request');
     await delay(700); // The first button is still enabled and no OTP field exists yet.
     await send('111111', 409);
-    await request(lookup, undefined, { status: 409 });
-    // Delivery precedes the OTP field. A mailbox refresh must not hide these messages.
-    mailbox.messages.push(verificationMail(input.email, '345678'), verificationMail(input.email, '987654'),
-      verificationMail('other@example.test', '222222'));
-    await mail({ mode: 'index', inboxId });
-    const commands = mailbox.commands.length;
     showCode();
-    // Polling task details never starts IMAP. The result must already be ready
-    // before the first call to the code endpoint.
-    const pending = await jobUntil(job.id, j => j.browserMailReady);
+    const pending = await jobUntil(job.id, j => j.state === 'code' && j.browserLog?.some(line => /没有已保存的 Outlook Refresh Token/.test(line)));
     assert.equal(pending.prompt.strategy, 'email_code');
     assert.deepEqual(visits, ['/sign-up', '/clicked']);
-    const diagnosticOrder = [/等待主进程回复六位测试码/, /正在连接 IMAP/, /正在验证 IMAP/, /邮箱登录成功/, /已只读打开/, /已读取新邮件正文/, /已识别最新六位验证码/];
-    let logIndex = -1;
-    for (const pattern of diagnosticOrder) {
-      const next = pending.browserLog.findIndex(line => pattern.test(line));
-      assert.ok(next > logIndex, `missing or out of order: ${pattern} in ${pending.browserLog.join('\n')}`);
-      logIndex = next;
-    }
-    const { value: result, response } = await request(lookup);
-    assert.equal(response.headers.get('cache-control'), 'no-store');
-    assert.equal(result.code, '987654');
-    assert.equal(mailbox.commands.slice(commands).filter(command => command === 'LOGIN').length, 1);
-    assert.ok(!mailbox.commands.slice(commands).some(command => command.startsWith('UID FETCH 1 ')), 'do not read mail at or before the snapshot');
-    await request(lookup, undefined, { status: 401, headers: { cookie: '' } });
-    const { response: login } = await request('/login', { password }, { headers: { cookie: '' } });
-    const otherCookie = login.headers.get('set-cookie').split(';')[0];
-    await request(lookup, undefined, { status: 409, headers: { cookie: otherCookie } });
-    const { value: foreign } = await request(`/jobs/${job.id}`, undefined, { headers: { cookie: otherCookie } });
-    assert.equal(foreign.browserMailReady, undefined);
     await send('12abc3', 400);
     await send('012345', 200);
     await send('012345', 409);
     const done = await jobUntil(job.id, j => j.state === 'complete');
     assert.equal(done.cleanupStatus, 'succeeded');
     assert.equal(done.simulationStatus, undefined);
-    assert.deepEqual(visits, ['/sign-up', '/clicked']);
-    assert.deepEqual(done.history.slice(6, -2).map(s => s.stage), ['signup', 'form', 'next', 'code_request', 'code_received', 'code_filled'].map(s => `browser_${s}`));
-    await request(lookup, undefined, { status: 409 });
-    await request(`/inboxes/${inboxId}/forget`, {});
-    mailbox.messages.length = 0;
+    assert.ok(done.browserLog.some(line => /邮箱注册完成/.test(line)));
+    assert.ok(visits.includes('/name/single-browser') && visits.includes('/workspace-created') && !visits.includes('/wrong'));
+    assert.deepEqual(done.history.slice(6, -2).map(s => s.stage), [
+      'signup', 'form', 'next', 'code_request', 'code_received', 'code_filled',
+      'workspace_for', 'workspace_name', 'subscription', 'github', 'features',
+    ].map(s => `browser_${s}`));
     for (const value of [input.email, '中文123!', '012345', '987654']) {
       assert.ok(!JSON.stringify([job, pending, done]).includes(value) && !gateway.output.includes(value));
     }
     assert.equal(store.loadPool().accounts.length, 0);
-  });
-  if (browserSignup) await test('邮箱拒绝登录时在任务日志中报告失败，仍可手动回复测试码', async () => {
-    const { input } = browserSignup;
-    let acceptLogin = true;
-    const rejected = await mailboxFixture({ acceptLogin: () => acceptLogin });
-    try {
-      const connected = await fetch(`${base}/admin/api/mailbox-test`, {
-        method: 'POST', signal: AbortSignal.timeout(10000),
-        headers: { 'content-type': 'application/json', 'x-capy-admin': '1', cookie, 'x-csrf-token': csrf },
-        body: JSON.stringify({ mode: 'index', remember: true, email: input.email,
-          mailbox: { host: '127.0.0.1', port: rejected.port, password: 'fixture-mailbox-password' } }),
-      });
-      assert.equal(connected.status, 200);
-      const { inboxId } = JSON.parse((await connected.text()).trim().split('\n').at(-1));
-      assert.ok(inboxId);
-      acceptLogin = false;
-      const commands = rejected.commands.length;
-      const { value: job } = await request('/browser-test', { ...input, inboxId }, { status: 202 });
-      const pending = await jobUntil(job.id, j => j.browserLog?.some(line => /邮箱登录失败/.test(line)));
-      assert.equal(pending.state, 'code');
-      assert.equal(pending.browserMailReady, undefined);
-      assert.ok(pending.browserLog.some(line => /正在验证 IMAP/.test(line)));
-      assert.ok(!pending.browserLog.some(line => /邮箱登录成功|已读取新邮件/.test(line)));
-      assert.ok(!rejected.commands.slice(commands).some(command => command.startsWith('EXAMINE ')));
-      await request(`/jobs/${job.id}/mail-code`, undefined, { status: 409 });
-      await request(`/jobs/${job.id}/code`, { code: '012345' });
-      const done = await jobUntil(job.id, j => j.state === 'complete');
-      assert.ok(done.browserLog.some(line => /邮箱登录失败/.test(line)));
-      assert.ok(!JSON.stringify(done).includes('fixture-mailbox-password'));
-      await request(`/inboxes/${inboxId}/forget`, {});
-    } finally {
-      await rejected.close();
-    }
   });
   if (browserSignup) await test('分格验证码填入后停止并回收，不触发第二次提交', async () => {
     browserSignup.splitCode();
@@ -150,9 +72,22 @@ export async function testBrowser({ test, request, jobUntil, store, gateway, bro
     await jobUntil(job.id, j => j.state === 'code');
     await request(`/jobs/${job.id}/code`, { code: '012345' });
     const done = await jobUntil(job.id, j => j.state === 'complete');
-    assert.match(done.message, /离线填入/);
+    assert.match(done.message, /已填入验证码并完成/);
     assert.equal(done.cleanupStatus, 'succeeded');
-    assert.deepEqual(browserSignup.visits.slice(before), ['/sign-up', '/clicked']);
+    assert.ok(browserSignup.visits.slice(before).includes('/workspace-created') && !browserSignup.visits.includes('/wrong'));
+  });
+  if (browserSignup) await test('官网提示邮箱已注册时通知主线程并正常结束', async () => {
+    browserSignup.emailTaken();
+    try {
+      const { value: job } = await request('/browser-test', browserSignup.input, { status: 202 });
+      const done = await jobUntil(job.id, j => j.state === 'complete');
+      assert.match(done.message, /该邮箱已完成注册/);
+      assert.ok(done.browserLog.some(line => /邮箱已被注册/.test(line) && /邮箱已注册/.test(line)));
+      assert.equal(done.cleanupStatus, 'succeeded');
+      assert.ok(!done.history.some(step => ['browser_code_filled', 'browser_workspace_for'].includes(step.stage)));
+    } finally {
+      browserSignup.clearTaken();
+    }
   });
   if (browserSignup) await test('官网注册测试可以在等待验证码时取消，取消后不再接收回复', async () => {
     const { value: job } = await request('/browser-test', browserSignup.input, { status: 202 });

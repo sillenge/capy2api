@@ -2,11 +2,11 @@ import { toast } from '../ui.js';
 import { api } from '../api.js';
 import { state } from '../state.js';
 
-// Never serialize mailIndexes: it also contains session handles and message summaries.
+// Never serialize mailIndexes: it also contains loaded message summaries.
 export const mailIndexes = new Map();
 export const savedMailboxes = new Map();
 
-// Account forms only need addresses, not inbox handles or authorization metadata.
+// Account forms only need addresses, not inbox handles or login metadata.
 export function fillAddressPicker(select) {
   const known = new Set(state.accounts.map(account => account.email?.toLowerCase()));
   const options = [new Option('请选择邮箱地址', '')];
@@ -42,9 +42,6 @@ export async function restoreMailboxList(session) {
 }
 
 export const checkedMailboxes = new Set();
-export function inboxKey(box) {
-  return JSON.stringify([box.host.toLowerCase(), box.port, box.user.toLowerCase()]);
-}
 
 const mailboxAddressPattern = /^[^\s\p{C}@,;<>:]+@[^\s\p{C}@,;<>:]+\.[a-z]{2,}$/iu;
 const outlookClientPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
@@ -82,23 +79,24 @@ export async function importAddresses(addresses, session) {
     ? await api('/mailbox-profiles/import', { profiles: [...pending.values()] })
     : { profiles: [], updated: 0 };
   if (state.csrf !== session) return;
-  const visible = new Map([...mailIndexes].map(([key, box]) => [box.user.toLowerCase(), key]));
   let firstKey = '';
   for (const profile of profiles) {
     const address = profile.user.toLowerCase();
     savedMailboxes.set(address, profile);
-    const key = visible.get(address) || address;
-    // Do not overwrite the live configuration of an existing session grant.
-    if (key === address) mailIndexes.set(key, { ...profile });
-    firstKey ||= key;
+    const previous = mailIndexes.get(address);
+    const box = previous ? Object.assign(previous, {
+      provider: profile.provider, clientId: profile.clientId, hasRefreshToken: profile.hasRefreshToken,
+    }) : { ...profile };
+    mailIndexes.set(address, box);
+    firstKey ||= address;
   }
   return { firstKey, added: profiles.length - updated, updated, duplicate: duplicate + pending.size - profiles.length, invalid };
 }
 
-export const inbox = { selected: '', view: 'inbox', active: null, controller: null, connecting: null, batch: null };
+export const inbox = { selected: '', view: 'inbox', active: null, controller: null, connecting: null };
 
-// Refreshing a snapshot must not change the current view or read the connection form.
-export function storeMailIndex(key, index, inboxId, config) {
+// Refreshing a snapshot must not change the current view or read another mailbox.
+export function storeMailIndex(key, index, config) {
   const previous = mailIndexes.get(key);
   const identity = mail => JSON.stringify([mail.folder, mail.validity, mail.uid]);
   const old = new Map(previous?.messages?.map(mail => [identity(mail), mail]));
@@ -107,6 +105,10 @@ export function storeMailIndex(key, index, inboxId, config) {
     mail.starred = match?.starred;
     mail.archived = match?.archived;
   }
-  const { provider, folders, auth, clientId, tenant } = config;
-  mailIndexes.set(key, { ...index, inboxId, provider, folders, auth, clientId, tenant, updated: Date.now() });
+  const { provider, folders, auth, clientId, tenant, hasRefreshToken } = config;
+  mailIndexes.set(key, {
+    ...index, provider, folders, auth, clientId, tenant,
+    hasRefreshToken: hasRefreshToken ?? previous?.hasRefreshToken,
+    updated: Date.now(),
+  });
 }

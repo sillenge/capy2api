@@ -1,6 +1,5 @@
 .browser-notice { padding: 14px 18px; background: var(--surface-alt); border-radius: 10px; margin-bottom: 16px; overflow-wrap: anywhere; }
 #browser-account, #browser-code-form { margin-bottom: 14px; padding: 16px 20px; }
-#browser-account summary { cursor: pointer; font-weight: 600; }
 #browser-account .form-row, #browser-account .muted { margin-top: 12px; }
 #browser-account .form-row label { min-width: 0; }
 #browser-account .browser-controls { margin-top: 12px; }

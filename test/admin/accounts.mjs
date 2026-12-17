@@ -146,6 +146,78 @@ export async function testAccounts({ test, request, jobUntil, completed, store, 
     assert.equal(saved.group, 'default');
     assert.equal(saved.rpm, 30);
   });
+  await test('登录已有账号使用 Capy 账号密码，不依赖邮箱验证码', async () => {
+    const previousEmail = mockState.sessionEmail;
+    mockState.sessionEmail = 'password-login@example.com';
+    mockState.passwordIdentifier = 'password-login@example.com';
+    mockState.accountPassword = 'correct-account-password';
+    const created = [];
+    try {
+      const { value: job } = await request('/account-login', { name: '密码登录账号', email: 'password-login@example.com', password: mockState.accountPassword }, { status: 202 });
+      created.push(job.accountId);
+      assert.equal(job.method, 'password');
+      assert.ok(!job.signup);
+      await completed(job.id);
+      const row = store.loadPool().accounts.find((item) => item.id === job.accountId);
+      assert.equal(row.enabled, true);
+      assert.equal(row.email, 'password-login@example.com');
+      assert.equal(store.readState(job.accountId, 'auth').email, 'password-login@example.com');
+      assert.ok(!JSON.stringify(await request(`/jobs/${job.id}`)).includes(mockState.accountPassword));
+
+      mockState.passwordIdentifier = 'password-wrong@example.com';
+      mockState.accountPassword = 'right-account-password';
+      const { value: rejected } = await request('/account-login', { email: 'password-wrong@example.com', password: 'wrong-account-password' }, { status: 202 });
+      created.push(rejected.accountId);
+      const failed = await until(async () => {
+        const { value } = await request(`/jobs/${rejected.id}`);
+        return value.state === 'failed' && value;
+      });
+      assert.match(failed.message, /账号密码不正确/);
+      assert.ok(!failed.message.includes('wrong-account-password'));
+    } finally {
+      mockState.passwordIdentifier = undefined;
+      mockState.accountPassword = undefined;
+      mockState.sessionEmail = previousEmail;
+      for (const id of created) {
+        store.editPool((pool) => { pool.accounts = pool.accounts.filter((item) => item.id !== id); });
+      }
+    }
+  });
+  await test('登录成功后需要时自动完成 onboarding 五个步骤', async () => {
+    const previousEmail = mockState.sessionEmail;
+    mockState.sessionEmail = 'onboarding-login@example.com';
+    mockState.passwordIdentifier = 'onboarding-login@example.com';
+    mockState.accountPassword = 'onboarding-account-password';
+    mockState.needsOnboarding = true;
+    mockState.activeOrgId = 'org_admin';
+    mockState.onboardingRequests = [];
+    let created;
+    try {
+      const { value: job } = await request('/account-login', { name: '引导账号', email: 'onboarding-login@example.com', password: mockState.accountPassword }, { status: 202 });
+      created = job.accountId;
+      await completed(job.id);
+      const detail = (await request(`/jobs/${job.id}`)).value;
+      for (const stage of ['onboarding_workspace_for', 'onboarding_workspace_name', 'onboarding_subscription', 'onboarding_github', 'onboarding_features']) {
+        assert.ok(detail.history.some((step) => step.stage === stage), `missing stage ${stage}`);
+      }
+      assert.deepEqual(mockState.onboardingRequests, [
+        { path: '/app/organizations', body: { name: "onboarding-login's workspace" } },
+        { path: '/app/me/account/name', body: { firstName: 'onboarding-login', lastName: '' } },
+        { path: '/app/promotions/onboarding/complete', body: { orgId: 'org_new' } },
+        { path: '/app/me/preferences', body: { preferredOrgId: 'org_new' } },
+      ]);
+      assert.equal(store.readState(job.accountId, 'auth').orgId, 'org_new');
+      assert.equal(store.readState(job.accountId, 'device').orgId, 'org_new');
+    } finally {
+      mockState.needsOnboarding = false;
+      mockState.activeOrgId = 'org_admin';
+      mockState.onboardingRequests = [];
+      mockState.passwordIdentifier = undefined;
+      mockState.accountPassword = undefined;
+      mockState.sessionEmail = previousEmail;
+      if (created) store.editPool((pool) => { pool.accounts = pool.accounts.filter((item) => item.id !== created); });
+    }
+  });
   await test('重新登录失败保留原始凭据，账号保持停用以便重新处理', async () => {
     const before = store.rawState(account, 'auth');
     mockState.rejectEnroll = true;
