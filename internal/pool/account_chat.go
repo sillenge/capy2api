@@ -57,7 +57,7 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(body[privateToolScopeField], &scope)
 	// Backfill tool results into the exact jam that owns each tool call.
 	var jamID string
-	var outputs []string
+	var backfills []map[string]any
 	for _, msg := range msgs {
 		if msg["role"] != "tool" {
 			continue
@@ -68,18 +68,13 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if jamID != "" && jamID != rec.jamID {
-			continue
+			a.replyError(w, sse, 400, "工具结果来自不同对话，请分别回填")
+			return
 		}
 		jamID = rec.jamID
-		text := messageText(msg["content"])
-		a.hub.settle(callID, map[string]any{"ok": true, "text": text, "isError": msg["is_error"] == true})
-		if strings.TrimSpace(text) == "" {
-			text = "(没有输出)"
-		}
-		outputs = append(outputs, text)
+		backfills = append(backfills, msg)
 	}
 	var cursor map[string]bool
-	var nudge string
 	if jamID != "" {
 		events, _, e := a.capy.events(r.Context(), jamID, 300)
 		if e != nil {
@@ -87,17 +82,30 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cursor = eventCursorSet(events)
-		nudge = "【工具结果】命令已经在调用方自己的电脑上执行完毕，输出如下：\n```\n" + strings.Join(outputs, "\n\n") + "\n```\n请基于这个输出继续。如果任务已经完成，直接用 message_user 给出最终回答。"
-		if _, _, e = a.capy.sendMessage(r.Context(), jamID, nudge, model); e != nil {
-			a.replyError(w, sse, 502, e.Error())
-			return
-		}
+		// Snapshot before unblocking the device: its reply may arrive immediately.
 		a.mu.Lock()
-		if scope.Choice.Mode == "" {
+		if _, supplied := body["tools"]; !supplied && scope.Choice.Mode == "auto" {
 			scope = a.scopes[jamID]
 		}
 		a.scopes[jamID] = scope
 		a.mu.Unlock()
+		var outputs []string
+		for _, msg := range backfills {
+			text := messageText(msg["content"])
+			id, _ := msg["tool_call_id"].(string)
+			if !a.hub.settle(id, map[string]any{"ok": true, "text": text, "isError": msg["is_error"] == true}) {
+				continue
+			}
+			outputs = append(outputs, valueOr(text, "(没有输出)"))
+		}
+		if len(outputs) == 0 {
+			a.replyError(w, sse, 409, "工具调用已结束，请刷新对话")
+			return
+		}
+		if err := a.resumeWaiting(r.Context(), jamID, model, outputs, cursor); err != nil {
+			a.upstreamError(w, sse, err)
+			return
+		}
 	} else {
 		var prepared promptMetadata
 		_ = json.Unmarshal(body[privatePromptField], &prepared)
@@ -120,11 +128,17 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 		a.mu.Unlock()
 	}
 	result, err := a.follow(r.Context(), jamID, model, scope, cursor, sse)
+	if len(result.calls) == 0 {
+		// Only a tool breakpoint needs to retain the client's declarations.
+		a.mu.Lock()
+		delete(a.scopes, jamID)
+		a.mu.Unlock()
+	}
 	if err != nil {
 		a.upstreamError(w, sse, err)
 		return
 	}
-	usage := parseTokenUsage(result.usage)
+	usage := result.usage
 	telemetry.setUsage(usage)
 	if len(result.calls) > 0 {
 		calls := make([]any, 0, len(result.calls))
@@ -135,6 +149,7 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 			calls = append(calls, map[string]any{"id": callID, "type": "function", "function": map[string]any{"name": toolName, "arguments": string(args)}, "index": i})
 		}
 		if stream {
+			sse.snapshot(result.text)
 			sse.chunk(map[string]any{"tool_calls": calls}, "tool_calls")
 			if includeUsage {
 				sse.usage(usage)
@@ -149,24 +164,15 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 		a.replyError(w, sse, 400, "tool_choice 要求这一轮必须调用工具，但模型只给出了文本回答。可以重试，或改用 tool_choice=auto。")
 		return
 	}
-	if result.text == "" {
-		if nudge != "" {
-			result.text = "（模型没有继续推理，下面是调用方执行命令的输出）\n" + nudge
-		} else if result.status == "waiting" {
-			result.text = "（命令仍在调用方电脑上执行，稍后重试可继续）"
-		} else {
-			result.text = "（模型没有返回文本）"
-		}
-	}
 	if a.archive && result.status != "waiting" {
 		_ = a.capy.archive(r.Context(), jamID)
 	}
 	if stream {
-		sse.chunk(map[string]any{"content": result.text}, "")
+		sse.snapshot(result.text)
+		sse.chunk(map[string]any{}, "stop")
 		if includeUsage {
 			sse.usage(usage)
 		}
-		sse.chunk(map[string]any{}, "stop")
 		sse.done()
 		return
 	}
@@ -174,26 +180,73 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *accountServer) replyError(w http.ResponseWriter, s *accountSSE, status int, msg string) {
+	a.writeChatError(w, s, status, msg, "")
+}
+
+func (a *accountServer) writeChatError(w http.ResponseWriter, s *accountSSE, status int, msg, upstreamCode string) {
+	payload := chatErrorPayload(status, msg, upstreamCode)
 	if s != nil {
-		s.error(status, msg)
+		s.writeError(payload)
 		return
 	}
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	server.JSON(w, status, payload)
+}
+
+func chatErrorPayload(status int, msg, upstreamCode string) map[string]any {
 	kind := "upstream_error"
 	if status == 400 {
 		kind = "invalid_request_error"
 	}
-	a.oaiError(w, status, msg, kind)
+	detail := map[string]any{"message": msg, "type": kind, "code": status, "param": nil}
+	if upstreamCode == regionUnsupported {
+		detail["upstream_code"] = regionUnsupported
+		detail["param"] = "model"
+	}
+	return map[string]any{"error": detail}
 }
 
 func (a *accountServer) upstreamError(w http.ResponseWriter, s *accountSSE, err error) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		a.replyError(w, s, 504, "等待上游对话超时，未收到完整回答，请检查设备工作区和上游状态")
+		return
+	}
 	var ce *capyError
 	if errors.As(err, &ce) {
 		status := ce.Status
 		if status == 0 {
 			status = 502
 		}
-		a.replyError(w, s, status, ce.Message)
+		a.writeChatError(w, s, status, ce.Message, ce.Code)
 		return
 	}
 	a.replyError(w, s, 502, err.Error())
+}
+
+// A running turn consumes the device result itself. Only send a follow-up
+// when it stays parked and no new assistant event appeared in the interim.
+func (a *accountServer) resumeWaiting(ctx context.Context, jamID, model string, outputs []string, cursor map[string]bool) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		jam, _, err := a.capy.getJam(ctx, jamID)
+		if err != nil || jamStatus(jam) != "waiting" {
+			return err
+		}
+		if attempt == 0 {
+			if err := sleepContext(ctx, 2500*time.Millisecond); err != nil {
+				return err
+			}
+		}
+	}
+	events, _, err := a.capy.events(ctx, jamID, 300)
+	if err != nil {
+		return err
+	}
+	for i, ev := range events {
+		if !cursor[ev.cursorKey(i)] && (ev.Kind == "assistant" || ev.Kind == "error") {
+			return nil
+		}
+	}
+	text := "【工具结果】\n" + strings.Join(outputs, "\n\n") + "\n请基于以上结果继续回答。"
+	_, _, err = a.capy.sendMessage(ctx, jamID, text, model)
+	return err
 }

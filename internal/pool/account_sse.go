@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 )
 
 type accountSSE struct {
@@ -11,6 +12,7 @@ type accountSSE struct {
 	id, model string
 	created   int64
 	closed    bool
+	emitted   strings.Builder
 }
 
 func newAccountSSE(w http.ResponseWriter, id string, created int64, model string) *accountSSE {
@@ -38,6 +40,19 @@ func (s *accountSSE) chunk(delta map[string]any, finish string) {
 	s.flush()
 }
 
+// HTTP polling returns cumulative snapshots. Never replay a completed prefix
+// or append a second, divergent version of a reply already sent over SSE.
+func (s *accountSSE) snapshot(text string) {
+	if rest, ok := strings.CutPrefix(text, s.emitted.String()); ok && rest != "" {
+		s.content(rest)
+	}
+}
+
+func (s *accountSSE) content(text string) {
+	s.emitted.WriteString(text)
+	s.chunk(map[string]any{"content": text}, "")
+}
+
 func (s *accountSSE) ping() {
 	if s.closed {
 		return
@@ -63,11 +78,10 @@ func (s *accountSSE) done() {
 	s.flush()
 }
 
-func (s *accountSSE) error(status int, msg string) {
+func (s *accountSSE) writeError(p map[string]any) {
 	if s.closed {
 		return
 	}
-	p := map[string]any{"error": map[string]any{"message": msg, "type": "upstream_error", "code": status, "param": nil}}
 	_, _ = fmt.Fprintf(s.w, "data: %s\n\ndata: [DONE]\n\n", jsonBytes(p))
 	s.closed = true
 }

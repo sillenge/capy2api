@@ -9,6 +9,7 @@
   "defaultModel": "particle/particle-1",
   "timeoutMs": 180000,
   "archive": true,
+  "realtime": true,
   "capabilityHint": true,
   "strictModel": true,
   "preferAdsFree": true

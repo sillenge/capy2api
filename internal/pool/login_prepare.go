@@ -141,8 +141,14 @@ func (q *loginQueue) prepare(in loginInput, p *Pool) (*loginJob, error) {
 		method = "mailbox"
 	}
 	jobID := randomString(18)
+	accountPassword := ""
+	if in.SignupPassword != nil {
+		accountPassword = *in.SignupPassword
+	} else if in.Password != nil {
+		accountPassword = *in.Password
+	}
 	prepared = true
-	j := &loginJob{view: jobView{ID: jobID, AccountID: account.ID, Existing: in.AccountID != "", Name: valueOr(account.Name, account.ID), Email: email, Method: method, Signup: in.SignupPassword != nil, State: "queued", Message: "正在排队"}, account: account, cookie: in.Cookie, signupPassword: in.SignupPassword, password: in.Password, mailbox: mail, usesSavedMailbox: in.UseSavedMailbox, lock: lock, done: make(chan struct{})}
+	j := &loginJob{view: jobView{ID: jobID, AccountID: account.ID, Existing: in.AccountID != "", Name: valueOr(account.Name, account.ID), Email: email, Method: method, Signup: in.SignupPassword != nil, State: "queued", Message: "正在排队"}, account: account, cookie: in.Cookie, signupPassword: in.SignupPassword, password: in.Password, accountPassword: accountPassword, mailbox: mail, usesSavedMailbox: in.UseSavedMailbox, lock: lock, done: make(chan struct{})}
 	j.recordProgress("queued", "waiting", "等待空闲的处理进程")
 	return j, nil
 }

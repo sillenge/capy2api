@@ -20,8 +20,12 @@ func (t *tunnel) control(ctx context.Context, data []byte) {
 		_ = t.send(tunnelFrame{Type: "pong"})
 	case "pong":
 	case "session-config":
-		_ = t.send(tunnelFrame{Type: "workspaces-changed", Workspaces: []any{}})
-		_ = t.send(tunnelFrame{Type: "ready"})
+		if t.send(tunnelFrame{Type: "workspaces-changed", Workspaces: []any{}}) != nil ||
+			t.send(tunnelFrame{Type: "ready"}) != nil {
+			t.close()
+			return
+		}
+		t.configureOnce.Do(func() { close(t.configured) })
 	case "credit":
 		if f.Bytes < 1 {
 			return

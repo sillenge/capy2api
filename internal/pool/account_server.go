@@ -21,6 +21,7 @@ type accountRuntimeConfig struct {
 	LocalKey    string `json:"localKey"`
 	TimeoutMS   int64  `json:"timeoutMs"`
 	StrictModel bool   `json:"strictModel"`
+	Realtime    bool   `json:"realtime"`
 	Archive     bool   `json:"archive"`
 }
 
@@ -29,6 +30,7 @@ type accountServer struct {
 	capy        *capyClient
 	timeout     time.Duration
 	strictModel bool
+	realtime    bool
 	archive     bool
 	mu          sync.Mutex
 	scopes      map[string]privateToolScope
@@ -62,7 +64,7 @@ func RunAccount(ctx context.Context) error {
 	if cfg.TimeoutMS > 0 && cfg.TimeoutMS <= int64((24*time.Hour)/time.Millisecond) {
 		timeout = time.Duration(cfg.TimeoutMS) * time.Millisecond
 	}
-	a := &accountServer{localKey: cfg.LocalKey, capy: capy, timeout: timeout, strictModel: cfg.StrictModel, archive: cfg.Archive, scopes: map[string]privateToolScope{}, hub: newAccountToolHub()}
+	a := &accountServer{localKey: cfg.LocalKey, capy: capy, timeout: timeout, strictModel: cfg.StrictModel, realtime: cfg.Realtime, archive: cfg.Archive, scopes: map[string]privateToolScope{}, hub: newAccountToolHub()}
 	_ = os.Remove(socket)
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
@@ -87,11 +89,15 @@ func RunAccount(ctx context.Context) error {
 	return err
 }
 
+// Keep one owner for the inherited descriptor across reconnects. A discarded
+// os.File wrapper could otherwise close the event pipe during a GC cycle.
+var accountEventPipe = sync.OnceValue(func() *os.File { return os.NewFile(3, "events") })
+
 func accountEvent(value any) {
 	if os.Getenv("CAPY_EVENT_FD") != "3" {
 		return
 	}
-	f := os.NewFile(3, "events")
+	f := accountEventPipe()
 	if f == nil {
 		return
 	}

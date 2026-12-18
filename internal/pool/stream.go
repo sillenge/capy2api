@@ -28,17 +28,17 @@ func forwardSSE(w http.ResponseWriter, reader io.Reader, inspect func([]byte) er
 					return err
 				}
 			} else {
-				if len(payload) > 0 {
-					if err := inspect(payload); err != nil {
-						return err
-					}
-				}
 				if rewrite != nil {
 					transformed, err := rewrite(payload)
 					if err != nil {
 						return err
 					}
 					output = replaceSSEData(output, transformed)
+				}
+				if len(payload) > 0 {
+					if err := inspect(payload); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -82,7 +82,9 @@ func forwardSSE(w http.ResponseWriter, reader io.Reader, inspect func([]byte) er
 
 // Partial IDs belong to one response until a choice finishes. Registering prefixes
 // globally would falsely collide when concurrent streams both begin with "call_".
-func (l *lease) inspector() func([]byte) error {
+func (l *lease) inspector() func([]byte) error { return l.responseInspector(nil) }
+
+func (l *lease) responseInspector(record *requestRecord) func([]byte) error {
 	pending := map[int]map[int]string{}
 	return func(data []byte) error {
 		var v struct {
@@ -113,6 +115,9 @@ func (l *lease) inspector() func([]byte) error {
 				code = n
 			} else if v.Error.Type == "authentication_error" {
 				code = 401
+			}
+			if record != nil && code >= 400 && code <= 599 {
+				record.Status = code
 			}
 			l.cooldown(code, "")
 		}

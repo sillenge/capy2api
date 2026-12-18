@@ -30,6 +30,10 @@ func newAccountToolHub() *accountToolHub {
 func (h *accountToolHub) hold(ctx context.Context, rec *accountToolRecord) map[string]any {
 	rec.result = make(chan map[string]any, 1)
 	h.mu.Lock()
+	if h.byInvocation[rec.invocationID] != nil || h.byTool[rec.toolCallID] != nil || h.used[rec.toolCallID] {
+		h.mu.Unlock()
+		return map[string]any{"ok": false, "error": "该工具已在处理或已经结束"}
+	}
 	h.byInvocation[rec.invocationID] = rec
 	if rec.toolCallID != "" {
 		h.byTool[rec.toolCallID] = rec
@@ -108,37 +112,36 @@ func (a *accountServer) holdHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	events, _, err := a.capy.events(ctx, jamID, 300)
-	if err != nil {
-		server.JSON(w, 200, map[string]any{"ok": false, "error": "无法验证工具调用"})
-		return
-	}
-	var found *capyEvent
+	// A device request can arrive before the matching event has committed.
 	var callID string
-	for i := range events {
-		ev := &events[i]
-		if ev.Kind != "assistant" {
-			continue
-		}
-		for _, b := range ev.Payload.Blocks {
-			if b.Type != "tool_use" || b.ToolCallID == "" || b.ToolName == "message_user" || b.ToolName != p.Handler || a.hub.find(b.ToolCallID) != nil || a.hub.isUsed(b.ToolCallID) {
-				continue
-			}
-			want, _ := b.Args["command"].(string)
-			got, _ := p.Params["command"].(string)
-			if got != "" && want != "" && !strings.Contains(got, want) {
-				continue
-			}
-			found = ev
-			callID = b.ToolCallID
+	for attempt := 0; attempt < 5 && callID == ""; attempt++ {
+		if attempt > 0 && sleepContext(ctx, 200*time.Millisecond) != nil {
 			break
 		}
-		if found != nil {
+		events, _, err := a.capy.events(ctx, jamID, 300)
+		if err != nil {
 			break
+		}
+		for i := len(events) - 1; i >= 0 && callID == ""; i-- {
+			ev := events[i]
+			if !ev.committedAssistant() {
+				continue
+			}
+			for _, b := range ev.Payload.Blocks {
+				if b.Type != "tool_use" || b.ToolCallID == "" || b.ToolName != p.Handler || a.hub.find(b.ToolCallID) != nil || a.hub.isUsed(b.ToolCallID) {
+					continue
+				}
+				want, _ := b.Args["command"].(string)
+				got, _ := p.Params["command"].(string)
+				if got != "" && want != "" && !strings.Contains(got, want) {
+					continue
+				}
+				callID = b.ToolCallID
+				break
+			}
 		}
 	}
-	if found == nil {
-		time.Sleep(900 * time.Millisecond)
+	if callID == "" {
 		server.JSON(w, 200, map[string]any{"ok": false, "error": "未匹配调用方工具，服务器不执行此操作"})
 		return
 	}

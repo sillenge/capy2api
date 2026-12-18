@@ -59,15 +59,26 @@ func TestTunnelHandshakeRequestBodyAndFlowControl(t *testing.T) {
 	t.Cleanup(func() { _ = peer.Close() })
 	peer.SetReadDeadline(time.Now().Add(2 * time.Second))
 
-	if got := readTunnelFrame(t, peer); got.Type != "hello" || got.ContractVersion != 2 || got.DeviceID != "device_test" || got.OS != "linux" {
+	if got := readTunnelFrame(t, peer); got.Type != "hello" || got.ContractVersion != 2 || got.DeviceID != "device_test" || got.OS != "linux" || got.Workspaces == nil || got.Drive == nil || *got.Drive {
 		t.Fatalf("unexpected hello: %+v", got)
 	}
+	select {
+	case <-tunnelClient.configured:
+		t.Fatal("device reported ready before session-config")
+	default:
+	}
 	writeTunnelFrame(t, peer, tunnelFrame{Type: "session-config"})
-	if got := readTunnelFrame(t, peer); got.Type != "workspaces-changed" {
+	if got := readTunnelFrame(t, peer); got.Type != "workspaces-changed" || got.Workspaces == nil {
 		t.Fatalf("first session config reply = %q, want workspaces-changed", got.Type)
 	}
 	if got := readTunnelFrame(t, peer); got.Type != "ready" {
 		t.Fatalf("second session config reply = %q, want ready", got.Type)
+	}
+
+	select {
+	case <-tunnelClient.configured:
+	case <-time.After(time.Second):
+		t.Fatal("device never became ready")
 	}
 
 	// The request's first binary frame follows open immediately. The stream

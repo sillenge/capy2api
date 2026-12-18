@@ -109,6 +109,10 @@ export async function testSignup({ test, request, jobUntil, completed, store, mo
       assert.ok(!visible.includes(mailPassword));
       assert.ok(!store.rawState(job.accountId, 'auth').includes(mockState.signupFixture.password));
       assert.ok(!store.rawState('', 'pool').includes(mockState.signupFixture.password));
+      const savedSignup = store.readState(job.accountId, 'mailbox');
+      assert.ok(savedSignup.sealed);
+      assert.ok(!JSON.stringify(savedSignup).includes(mockState.signupFixture.password));
+      assert.ok(!store.rawState(job.accountId, 'mailbox').includes(mockState.signupFixture.password));
       await request('/account-login', { accountId: job.accountId, email, signupPassword: mockState.signupFixture.password }, { status: 400 });
     } finally {
       if (job) {

@@ -37,10 +37,11 @@ try {
   }
   fs.writeFileSync(path.join(project, 'config.json'), JSON.stringify({
     port: 0, host: '127.0.0.1', execMode: 'local', localKey: 'legacy-key',
-    defaultModel: 'fixture/default', realtime: false, archive: false,
+    defaultModel: 'fixture/default', archive: false,
   }));
-  const { ws, hellos, observedRequests, heartbeatStatus, heartbeatCount, jams, upstreamBase, proxyBase, proxyObservations } = await poolUpstreams(agents, servers);
+  const { ws, realtime, hellos, observedRequests, heartbeatStatus, heartbeatCount, jams, upstreamBase, proxyBase, proxyObservations } = await poolUpstreams(agents, servers);
   const env = { ...process.env, CAPY_CLERK_BASE: upstreamBase, CAPY_APP_BASE: `${upstreamBase}/app`, CAPY_RELAY_DATA: runtimeData, CAPY_CONFIG_FILE: path.join(project, 'config.json'),
+    CAPY_NO_REALTIME: '', CAPY_REALTIME_URL: `ws://127.0.0.1:${realtime.address().port}`,
     CAPY_TUNNEL_URL: `ws://127.0.0.1:${ws.address().port}`, CAPY_PROXY_BIN: process.env.CAPY_PROXY_BIN || path.join(root, 'bin', 'capy-proxy') };
   const launch = () => startGateway(project, env);
   const runtimeFile = path.join(runtimeData, 'pool.json');
@@ -73,10 +74,10 @@ try {
     assert.equal(response.status, status, JSON.stringify(body));
     return { response, body };
   }
-  function requestChat(fields = {}) {
+  function requestChat(fields = {}, key = runtimeKey) {
     return fetch(runtimeBase + '/v1/chat/completions', {
       method: 'POST',
-      headers: { authorization: `Bearer ${runtimeKey}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       body: JSON.stringify({ messages: [{ role: 'user', content: 'hello' }], ...fields }),
       signal: AbortSignal.timeout(6000),
     });
@@ -111,7 +112,7 @@ try {
       assert.equal(config.defaultModel, undefined);
       assert.equal(config.capabilityHint, undefined);
       assert.equal(config.execMode, undefined);
-      assert.equal(config.realtime, undefined);
+      assert.equal(config.realtime, true);
     }
   });
   await test('Go 提供模型目录，默认模型与别名透传到实际账号适配器', async () => {
@@ -139,6 +140,34 @@ try {
     assert.equal(frames.map((frame) => frame.choices[0]?.delta?.content || '').join(''), 'mock reply');
     assert.equal([...jams.values()].at(-1).modelId, advertised[0].id);
   });
+  await test('实时增量按账号和 jam 隔离，断线后仅从 HTTP 补齐余下正文和用量', async () => {
+    const response = await requestChat({ model: 'fixture/live', stream: true, stream_options: { include_usage: true } });
+    assert.equal(response.status, 200);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let data = '';
+    // Do not release the final HTTP event until the actual client received both increments.
+    while (!data.includes('"content":"ck"')) {
+      const next = await reader.read();
+      assert(!next.done, data);
+      data += next.value;
+    }
+    const jam = [...jams.values()].at(-1);
+    assert.equal(jam.modelId, 'fixture/live');
+    jam.complete = true;
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      data += next.value;
+    }
+    const lines = data.split('\n').filter((line) => line.startsWith('data: ')).map((line) => line.slice(6));
+    assert.equal(lines.pop(), '[DONE]');
+    const frames = lines.map((line) => JSON.parse(line));
+    assert.equal(frames.at(-2).choices[0].finish_reason, 'stop');
+    assert.equal(frames.at(-1).usage.total_tokens, 17);
+    const deltas = frames.map((f) => f.choices[0]?.delta);
+    assert.equal(deltas.map((d) => d?.reasoning_content).join(''), 'step');
+    assert.deepEqual(deltas.map((d) => d?.content).filter(Boolean), ['mo', 'ck', ' reply']);
+  });
   await test('Go 生成对话提示词、标题和错误，并覆盖客户端伪造字段', async () => {
     const before = jams.size;
     const response = await requestChat({
@@ -149,7 +178,8 @@ try {
     await response.arrayBuffer();
     assert.equal(jams.size, before + 1);
     const jam = [...jams.values()].at(-1);
-    assert.match(jam.message, /^以下是系统指示，请在整段对话中始终遵守：\nbe exact\n\n补充事实：/);
+    assert.match(jam.message, /^以下是系统指示，请在整段对话中始终遵守：\nbe exact\n\n以下是对话记录/);
+    assert.doesNotMatch(jam.message, /你可以调用 bash/);
     assert.match(jam.message, /【用户】question\n【助手】$/);
     assert.notEqual(jam.message, 'forged prompt');
     assert.notEqual(jam.title, 'forged title');
@@ -164,12 +194,14 @@ try {
     const reveal = await admin(`/keys/${issued.id}/secret`, {});
     assert.equal(reveal.body.secret, issued.secret);
     assert.equal(reveal.response.headers.get('cache-control'), 'no-store');
-    const headers = { authorization: `Bearer ${issued.secret}` };
-    assert.equal((await fetch(runtimeBase + '/v1/models', { headers })).status, 200);
     await admin(`/keys/${issued.id}/limits`, { maxConcurrency: 3, rpm: 1 });
-    assert.equal((await fetch(runtimeBase + '/v1/models', { headers })).status, 429);
+    const models = () => fetch(runtimeBase + '/v1/models', { headers: { authorization: `Bearer ${issued.secret}` } });
+    assert.equal((await models()).status, 200);
+    assert.equal((await requestChat({}, issued.secret)).status, 200);
+    assert.equal((await models()).status, 200);
+    assert.equal((await requestChat({}, issued.secret)).status, 429);
     await admin(`/keys/${issued.id}/limits`, { maxConcurrency: 3, rpm: 2 });
-    assert.equal((await fetch(runtimeBase + '/v1/models', { headers })).status, 200);
+    assert.equal((await requestChat({}, issued.secret)).status, 200);
     assert.equal((await admin(`/keys/${issued.id}/secret`, {})).body.secret, issued.secret);
   });
   await test('设置心跳间隔后自动摘除和恢复账号，不改动账号配置和设备连接', async () => {
@@ -188,9 +220,14 @@ try {
     assert(heartbeatCount.get('main') > initialCount);
     assert.equal(accountStatus().running, true);
     assert.equal(accountStatus().ready, false);
-    assert.equal((await request(bound.secret)).status, 429);
+    assert.equal((await request(bound.secret)).status, 200);
+    assert.equal((await (await request(bound.secret, '/health')).json()).ready, false);
+    const unavailable = await requestChat({}, bound.secret);
+    assert.equal(unavailable.status, 503);
+    assert.equal((await unavailable.json()).error.type, 'server_error');
     await until(() => { const second = store.readJson(statusFile)?.accounts.find((item) => item.id === 'second'); return second?.ready && (!second.cooldownUntil || Date.parse(second.cooldownUntil) <= Date.now()); }, 12000);
     assert.equal((await request(runtimeKey)).status, 200);
+    assert.equal((await (await request(runtimeKey, '/health')).json()).ready, true);
     const view = (await admin('/overview')).body.accounts.find((item) => item.id === 'main');
     assert.equal(view.heartbeat, 'unhealthy');
     assert(Number.isFinite(Date.parse(view.heartbeatCheckedAt)));
@@ -203,12 +240,8 @@ try {
     assert.equal(hellos.get('device_main'), socket);
     await admin('/settings', { heartbeatIntervalSeconds: 60 });
   });
-  await test('无法匹配的工具调用不会回落到本机执行', async () => {
-    const socket = hellos.get('device_main');
-    const streamId = 2;
-    const marker = path.join(temp, 'unexpected-local-file');
-    const invocation = Buffer.from(JSON.stringify({ handler: 'file_write', invocationId: 'unmatched',
-      params: { path: marker, content: 'should not be written' } }));
+  async function devicePost(socket, streamId, route, payload) {
+    const invocation = Buffer.from(JSON.stringify(payload));
     const frame = Buffer.alloc(4 + invocation.length);
     frame.writeUInt32BE(streamId);
     invocation.copy(frame, 4);
@@ -224,15 +257,64 @@ try {
     }
     socket.on('message', onMessage);
     try {
-      socket.send(JSON.stringify({ type: 'open', streamId, kind: 'invoke', method: 'POST', path: '/v1/invocations?wait=5000', headers: {} }));
+      socket.send(JSON.stringify({ type: 'open', streamId, kind: 'invoke', method: 'POST', path: route, headers: {} }));
       socket.send(frame, { binary: true });
       socket.send(JSON.stringify({ type: 'close', streamId }));
-      await until(() => closed);
-      const result = JSON.parse(Buffer.concat(chunks));
-      assert.equal(result.result?.kind, 'failure');
-      assert.match(result.result?.message, /服务器不执行/);
-      assert.equal(fs.existsSync(marker), false);
+      await until(() => closed, 3000);
+      return JSON.parse(Buffer.concat(chunks));
     } finally { socket.off('message', onMessage); }
+  }
+  await test('无法匹配的工具调用不会回落到本机执行', async () => {
+    const marker = path.join(temp, 'unexpected-local-file');
+    const result = await devicePost(hellos.get('device_main'), 2, '/v1/invocations?wait=5000', {
+      handler: 'file_write', invocationId: 'unmatched', params: { path: marker, content: 'should not be written' },
+    });
+    assert.equal(result.result?.kind, 'failure');
+    assert.match(result.result?.message, /服务器不执行/);
+    assert.equal(fs.existsSync(marker), false);
+  });
+  await test('真实设备通道完成工作区、Git 快照和上下文扫描后，上游才提交回答', async () => {
+    const pending = requestChat({ model: 'fixture/workspace' });
+    const [id, jam] = await until(() => [...jams].find(([, item]) => item.modelId === 'fixture/workspace'));
+    const socket = hellos.get(`device_${jam.account}`);
+    const root = path.join(socket.worktreeBase, id);
+    const invoke = (stream, handler) => devicePost(socket, stream, '/v1/invocations?wait=0&hold=2000', {
+      invocationId: `${id}-${handler}`, handler, params: { root },
+    });
+    assert.equal((await invoke(4, 'worktree_ensure')).result.created, true);
+    const capture = await devicePost(socket, 6, '/v1/git/capture', { repos: [root] });
+    assert.equal(capture.status, 'succeeded');
+    assert.equal(capture.repos[0].repo, root);
+    assert.equal((await invoke(8, 'context_scan')).result.kind, 'context_scan');
+    jam.complete = true;
+    const response = await pending;
+    assert.equal(response.status, 200);
+    const reply = await response.json();
+    assert.equal(reply.choices[0].message.content, 'workspace ready');
+    assert.equal(reply.usage.total_tokens, 10);
+  });
+  await test('先收到工具事件再收到设备调用：回填仍在原对话完成且不重复发送', async () => {
+    const before = jams.size;
+    const pending = requestChat({ model: 'fixture/tools', tools: [
+      { type: 'function', function: { name: 'read_file', parameters: { type: 'object', properties: { path: { type: 'string' } } } } },
+    ] });
+    const [id, jam] = await until(() => [...jams].find(([, item]) => item.modelId === 'fixture/tools'));
+    await until(() => observedRequests.some(([method, url]) => method === 'GET' && url.endsWith(`/jams/${id}`)));
+    const socket = hellos.get(`device_${jam.account}`);
+    const deviceResult = devicePost(socket, 10, '/v1/invocations?wait=5000', {
+      invocationId: 'read-example', handler: 'read', cwd: path.join(socket.worktreeBase, id), params: { path: 'example.txt' },
+    });
+    const response = await (await pending).json();
+    const message = response.choices[0].message;
+    assert.equal(message.tool_calls[0].function.name, 'read_file');
+    const reply = requestChat({ model: 'fixture/tools', messages: [message,
+      { role: 'tool', tool_call_id: message.tool_calls[0].id, content: 'client supplied' },
+    ] });
+    assert.equal((await deviceResult).result.content, 'client supplied');
+    jam.complete = true;
+    assert.equal((await (await reply).json()).choices[0].message.content, 'tool received');
+    assert.equal(jams.size, before + 1);
+    assert(!observedRequests.some(([, url]) => url.endsWith(`/jams/${id}/message`)));
   });
   await test('运行中的号池禁止重复启动', async () => {
     const duplicate = launch();

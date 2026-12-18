@@ -27,6 +27,7 @@ type runtime struct {
 	proxyHealth        *proxyHealthManager
 	archive            bool
 	strictModel        bool
+	realtime           bool
 	events             chan event
 	done               chan struct{}
 	socketDir          string
@@ -99,7 +100,7 @@ func Run(ctx context.Context, options Options) error {
 	}
 	r := &runtime{
 		options: options, engine: engine, proxyStore: proxyStore,
-		archive: config.archive, strictModel: config.strictModel, host: config.host, port: config.port,
+		archive: config.archive, strictModel: config.strictModel, realtime: config.realtime, host: config.host, port: config.port,
 		events: make(chan event, 256), reloads: make(chan reloadRequest), done: make(chan struct{}),
 		socketDir: sockets, pool: p,
 	}

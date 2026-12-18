@@ -37,7 +37,10 @@ func (w *worker) startInvocation(parent context.Context, u *url.URL, raw []byte)
 		go w.executeJob(ctx, id, body, job)
 	}
 	w.mu.Unlock()
-	wait := queryMillis(u, "wait", queryMillis(u, "hold", 0))
+	wait := queryMillis(u, "wait", 0)
+	if wait == 0 {
+		wait = queryMillis(u, "hold", 0)
+	}
 	snap := w.waitSpecific(parent, job, time.Duration(wait)*time.Millisecond)
 	return jsonResponse(200, snap), nil
 }

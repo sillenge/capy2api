@@ -128,8 +128,12 @@ func (q *loginQueue) commit(j *loginJob, credentials *loginCredentials) error {
 		if err := putState(tx, account.ID, deviceDoc, credentials.Device); err != nil {
 			return errors.New("无法保存账号凭据，请检查状态数据库")
 		}
-		if j.mailbox != nil {
-			if err := q.runtime.engine.Store.db.putMailbox(tx, account.ID, mailboxDoc, j.mailbox); err != nil {
+		if j.mailbox != nil || j.accountPassword != "" {
+			var password *string
+			if j.accountPassword != "" {
+				password = &j.accountPassword
+			}
+			if err := q.runtime.engine.Store.db.writeAccountMailbox(tx, account.ID, j.mailbox, password); err != nil {
 				return errors.New("无法保存邮箱凭据，请检查状态数据库")
 			}
 		}

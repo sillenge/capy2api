@@ -38,7 +38,11 @@ func TestBuildToolArgumentsUsesDeclaredSchema(t *testing.T) {
 					tool = &scope.Tools[i]
 				}
 			}
-			got, err := json.Marshal(buildToolArguments(tc.handler, tc.args, tool))
+			args, err := buildToolArguments(tc.handler, tc.args, tool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := json.Marshal(args)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,7 +106,7 @@ func TestRewriteToolCallPayloadForCompletionAndStream(t *testing.T) {
 }
 
 func TestGatewayRewritesRawToolCallsForJSONAndSSE(t *testing.T) {
-	const body = `{"messages":[],"tools":[{"type":"function","function":{"name":"execute_command","parameters":{"properties":{"cmd":{}}}}}]}`
+	const body = `{"messages":[],"tools":[{"type":"function","function":{"name":"execute_command","parameters":{"properties":{"cmd":{},"description":{"type":"string","minLength":1}},"required":["cmd","description"],"additionalProperties":false}}}]}`
 	t.Run("json", func(t *testing.T) {
 		f := newGateway(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"choices":[{"message":{"tool_calls":[{"id":"call_json","type":"function","function":{"name":"bash","arguments":"{\"command\":\"pwd\"}"}}]}}]}`))
@@ -162,7 +166,74 @@ func assertMappedToolResponse(t *testing.T, response string, sse bool) {
 	if err := json.Unmarshal([]byte(calls[0].Function.Arguments), &args); err != nil {
 		t.Fatalf("invalid mapped arguments: %v", err)
 	}
-	if calls[0].Function.Name != "execute_command" || args["cmd"] != "pwd" || len(args) != 1 {
+	if calls[0].Function.Name != "execute_command" || args["cmd"] != "pwd" || args["description"] == "" || len(args) != 2 {
 		t.Fatalf("unexpected mapped tool call: %#v args=%#v", calls[0], args)
+	}
+}
+
+func TestToolArgumentExtensions(t *testing.T) {
+	for _, tc := range []struct{ handler, params, input, want string }{
+		{"bash", `{"properties":{"command":{},"description":{},"timeout":{},"workdir":{}},"required":["command","description"],"additionalProperties":false}`, `{"command":"pwd","description":"Check current directory","timeout":0,"workdir":"/tmp","private":true}`, `{"command":"pwd","description":"Check current directory","timeout":0,"workdir":"/tmp"}`},
+		{"bash", `{"properties":{"command":{},"description":{}}}`, `{"command":"pwd"}`, `{"command":"pwd"}`},
+		{"read", `{"properties":{"path":{},"encoding":{}},"additionalProperties":false}`, `{"path":"a","offset":10,"encoding":"utf8"}`, `{"encoding":"utf8","path":"a"}`},
+		{"file_write", `{"properties":{"path":{},"text":{},"options":{}}}`, `{"path":"a","content":"","options":{"n":9007199254740993}}`, `{"options":{"n":9007199254740993},"path":"a","text":""}`},
+		{"edit", `{"properties":{"path":{},"find":{},"replace":{},"replace_all":{}},"required":["replace_all"]}`, `{"path":"a","oldString":"x","newString":"","replace_all":false}`, `{"find":"x","path":"a","replace":"","replace_all":false}`},
+		{"apply_patch", `{"properties":{"diff":{},"dry_run":{}}}`, `{"patch":"abc","dry_run":true}`, `{"diff":"abc","dry_run":true}`},
+	} {
+		t.Run(tc.handler, func(t *testing.T) {
+			tool := clientToolSpec{Name: tc.handler, Params: json.RawMessage(tc.params)}
+			var args map[string]any
+			d := json.NewDecoder(strings.NewReader(tc.input))
+			d.UseNumber()
+			if err := d.Decode(&args); err != nil {
+				t.Fatal(err)
+			}
+			got, err := buildToolArguments(tc.handler, args, &tool)
+			if err != nil || string(jsonBytes(got)) != tc.want {
+				t.Fatalf("got %s, %v; want %s", jsonBytes(got), err, tc.want)
+			}
+		})
+	}
+}
+
+func TestToolArgumentMissingRequired(t *testing.T) {
+	for _, tc := range []struct{ params, field string }{
+		{`{"properties":{"command":{}},"required":["command"]}`, "command"},
+		{`{"properties":{"description":{"type":"number"}},"required":["description"]}`, "description"},
+		{`{"properties":{},"additionalProperties":false,"required":["description"]}`, "description"},
+	} {
+		_, err := buildToolArguments("bash", nil, &clientToolSpec{Name: "shell", Params: json.RawMessage(tc.params)})
+		if err == nil || !strings.Contains(err.Error(), tc.field) {
+			t.Fatalf("expected missing %s, got %v", tc.field, err)
+		}
+	}
+}
+
+func TestGatewayRejectsIncompleteArguments(t *testing.T) {
+	const body = `{"messages":[],"tools":[{"name":"shell","input_schema":{"properties":{"command":{},"workdir":{}},"required":["command","workdir"]}}]}`
+	const call = `{"choices":[{"message":{"tool_calls":[{"id":"bad","function":{"name":"bash","arguments":{"command":"private-command"}}}]}}]}`
+	for _, mode := range []string{"json", "sse"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newGateway(t, func(w http.ResponseWriter, _ *http.Request) {
+				if mode == "sse" {
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.Write([]byte("data: " + strings.Replace(call, "message", "delta", 1) + "\n\ndata: [DONE]\n\n"))
+					return
+				}
+				w.Write([]byte(call))
+			})
+			status, got := f.request(t, "first", http.MethodPost, "/v1/chat/completions", body)
+			if mode == "json" {
+				expectStatus(t, status, 502, got)
+			} else {
+				expectStatus(t, status, 200, got)
+				if !strings.HasSuffix(got, "data: [DONE]\n\n") {
+					t.Fatal(got)
+				}
+			}
+			if !strings.Contains(got, `"error"`) || !strings.Contains(got, "shell") || !strings.Contains(got, "workdir") || strings.Contains(got, "private-command") {
+				t.Fatal(got)
+			}
+		})
 	}
 }

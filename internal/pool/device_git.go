@@ -23,10 +23,41 @@ func (w *worker) git(args []string, cwd string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// root stays the account's immutable worktree base. A new jam may switch
+// the fallback workspace, but an explicit path always resolves under root.
+func (w *worker) currentWorkspace() string {
+	w.gitMu.Lock()
+	defer w.gitMu.Unlock()
+	return valueOr(w.workspace, w.root)
+}
+
+func (w *worker) workspacePath(dir string) (string, bool) {
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(w.currentWorkspace(), dir)
+	}
+	dir = filepath.Clean(dir)
+	rel, err := filepath.Rel(w.root, dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	// Upstream paths can name a not-yet-created directory. Reject symlink
+	// components even when the final path does not exist yet.
+	for path := dir; path != filepath.Clean(w.root); path = filepath.Dir(path) {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !info.IsDir() {
+			return "", false
+		}
+	}
+	return dir, true
+}
+
 func (w *worker) gitFacts(p map[string]any) map[string]any {
-	cwd := w.root
-	if dir := firstString(p, "dir"); dir != "" {
-		cwd = filepath.Join(w.root, filepath.Clean(dir))
+	cwd, ok := w.workspacePath(firstString(p, "dir"))
+	if !ok {
+		return failure("工作区路径无效")
 	}
 	head := w.git([]string{"rev-parse", "HEAD"}, cwd)
 	branch := w.git([]string{"rev-parse", "--abbrev-ref", "HEAD"}, cwd)
@@ -53,28 +84,25 @@ func (w *worker) gitFacts(p map[string]any) map[string]any {
 }
 
 func (w *worker) worktreeEnsure(p map[string]any) map[string]any {
-	root := firstString(p, "root")
-	if root == "" {
-		root = w.root
-	}
-	abs, e := filepath.Abs(root)
-	if e != nil {
+	abs, ok := w.workspacePath(firstString(p, "root"))
+	if !ok {
 		return failure("无法解析工作区路径")
 	}
 	_, stat := os.Stat(filepath.Join(abs, ".git"))
 	existed := stat == nil
-	if e = os.MkdirAll(abs, 0700); e != nil {
+	if e := os.MkdirAll(abs, 0700); e != nil {
 		return failure("无法创建工作区")
 	}
 	if !existed {
-		cmd := exec.Command("git", "init", "-q")
-		cmd.Dir = abs
-		_ = cmd.Run()
-		cmd = exec.Command("git", "-c", "user.name=capy", "-c", "user.email=capy@local", "commit", "-q", "--allow-empty", "-m", "init")
-		cmd.Dir = abs
-		_ = cmd.Run()
+		w.git([]string{"init", "-q"}, abs)
+		w.git([]string{"-c", "user.name=capy", "-c", "user.email=capy@local", "commit", "-q", "--allow-empty", "-m", "init"}, abs)
+		if w.git([]string{"rev-parse", "HEAD"}, abs) == "" {
+			return failure("Git 工作区初始化失败")
+		}
 	}
-	w.root = abs
+	w.gitMu.Lock()
+	w.workspace = abs
+	w.gitMu.Unlock()
 	return map[string]any{"root": abs, "created": !existed, "checkouts": []any{}}
 }
 
@@ -100,8 +128,12 @@ func (w *worker) gitRoute(method string, u *url.URL, p map[string]any) (map[stri
 }
 
 func (w *worker) gitState() map[string]any {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	w.gitMu.Lock()
+	defer w.gitMu.Unlock()
+	return w.gitStateLocked()
+}
+
+func (w *worker) gitStateLocked() map[string]any {
 	repos := make([]any, 0, len(w.repos))
 	for _, r := range w.repos {
 		repos = append(repos, r)
@@ -112,21 +144,27 @@ func (w *worker) gitState() map[string]any {
 func (w *worker) gitCapture(p map[string]any) map[string]any {
 	raw, _ := p["repos"].([]any)
 	if len(raw) == 0 {
-		raw = []any{w.root}
+		raw = []any{w.currentWorkspace()}
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	// Never hold the job or snapshot lock while waiting for Git subprocesses.
+	updates := make(map[string]map[string]any)
 	for _, v := range raw {
 		dir, ok := v.(string)
 		if !ok || dir == "" {
 			continue
 		}
-		abs, e := filepath.Abs(dir)
-		if e != nil || w.git([]string{"rev-parse", "HEAD"}, abs) == "" {
+		abs, ok := w.workspacePath(dir)
+		if !ok {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(abs, ".git")); err != nil {
+			continue
+		}
+		head := w.git([]string{"rev-parse", "HEAD"}, abs)
+		if head == "" {
 			continue
 		}
 		branch := w.git([]string{"rev-parse", "--abbrev-ref", "HEAD"}, abs)
-		head := w.git([]string{"rev-parse", "HEAD"}, abs)
 		tree := w.git([]string{"rev-parse", "HEAD^{tree}"}, abs)
 		rawStatus := w.git([]string{"status", "--porcelain"}, abs)
 		dirty := []string{}
@@ -138,8 +176,13 @@ func (w *worker) gitCapture(p map[string]any) map[string]any {
 		if len(dirty) > 500 {
 			dirty = dirty[:500]
 		}
-		w.repos[abs] = map[string]any{"repo": abs, "branch": branch, "head": head, "tree": tree, "upstream": nil, "dirtyPaths": dirty}
+		updates[abs] = map[string]any{"repo": abs, "branch": branch, "head": head, "tree": tree, "upstream": nil, "dirtyPaths": dirty}
+	}
+	w.gitMu.Lock()
+	defer w.gitMu.Unlock()
+	for path, repo := range updates {
+		w.repos[path] = repo
 	}
 	w.seq++
-	return w.gitState()
+	return w.gitStateLocked()
 }

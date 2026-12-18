@@ -22,6 +22,8 @@ type worker struct {
 	mu           sync.Mutex
 	jobs         map[string]*invocationJob
 	aborters     map[string]context.CancelFunc
+	gitMu        sync.Mutex // Independent of the invocation registry.
+	workspace    string
 	epoch        string
 	seq          int
 	repos        map[string]map[string]any
@@ -62,16 +64,23 @@ func RunWorker(ctx context.Context) error {
 		endpoint := envOr("CAPY_TUNNEL_URL", defaultTunnelURL)
 		tun, err := connectTunnel(ctx, endpoint, c.device.Token, c.device.ID, root, w.handleRequest)
 		if err == nil {
-			backoff = time.Second
-			accountEvent(map[string]any{"type": "tunnel", "ready": true})
-			w.log("✓ 设备通道已建立，等待云端下发任务")
+			// A WebSocket upgrade alone does not mean the device was accepted.
 			select {
+			case <-tun.configured:
+				backoff = time.Second
+				accountEvent(map[string]any{"type": "tunnel", "ready": true})
+				w.log("✓ 设备通道已建立，等待云端下发任务")
+				select {
+				case <-ctx.Done():
+				case <-tun.closed:
+				}
 			case <-ctx.Done():
-				tun.close()
 			case <-tun.closed:
+			case <-time.After(15 * time.Second):
+				w.log("设备通道等待 session-config 超时")
 			}
 			accountEvent(map[string]any{"type": "tunnel", "ready": false})
-			code := tun.closeCode
+			code := tun.closeCode.Load()
 			tun.close()
 			if ctx.Err() != nil {
 				return nil
@@ -80,6 +89,8 @@ func RunWorker(ctx context.Context) error {
 			if code == 4002 {
 				delay = 60 * time.Second
 				w.log("设备身份被另一条连接顶掉（4002），60 秒后重连")
+			} else if code != 0 {
+				w.log("设备通道断开（WebSocket 关闭码 %d），稍后重连", code)
 			} else {
 				w.log("设备通道断开，稍后重连")
 			}

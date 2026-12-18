@@ -21,6 +21,7 @@ type runtimeConfig struct {
 	timeout        time.Duration
 	archive        bool
 	strictModel    bool
+	realtime       bool
 	capabilityHint bool
 	modelOptions   map[string]any
 }
@@ -44,6 +45,7 @@ func loadRuntimeConfig(file string) (runtimeConfig, error) {
 	cfg := runtimeConfig{
 		host: "127.0.0.1", port: 8787, timeout: 180 * time.Second,
 		archive: !hasArchive || archive, strictModel: !hasStrict || strict,
+		realtime:       configTruthy(raw, "realtime", true) && os.Getenv("CAPY_NO_REALTIME") == "",
 		capabilityHint: configTruthy(raw, "capabilityHint", true), modelOptions: raw,
 	}
 	if _, ok := raw["browserTest"]; ok {

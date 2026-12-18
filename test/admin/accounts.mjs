@@ -87,6 +87,20 @@ export async function testAccounts({ test, request, jobUntil, completed, store, 
     assert.ok(overview.includes('发给小王'));
     await request('/overview', undefined, { status: 401, headers: { cookie: '', authorization: `Bearer ${key.secret}` } });
   });
+  await test('验证码登录后无需重启：绑定密钥读取模型并通过刚注册的设备发起对话', async () => {
+    const headers = { authorization: `Bearer ${key.secret}`, 'content-type': 'application/json' };
+    const catalog = await fetch(base + '/v1/models', { headers });
+    assert.equal(catalog.status, 200);
+    const model = (await catalog.json()).data[0].id;
+    await until(async () => (await request('/overview')).value.accounts.find((row) => row.id === account)?.ready);
+    const res = await fetch(base + '/v1/chat/completions', {
+      method: 'POST', headers, signal: AbortSignal.timeout(5000),
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: 'login relay test' }] }),
+    });
+    const response = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(response));
+    assert.equal(response.choices[0].message.content, 'login relay ok');
+  });
   await test('复制密钥需要管理员与 CSRF；旧密钥无法找回时可删除', async () => {
     const appScript = await adminScripts(base);
     assert.doesNotMatch(appScript, /重置密钥|\/rotate/);
@@ -163,6 +177,11 @@ export async function testAccounts({ test, request, jobUntil, completed, store, 
       assert.equal(row.email, 'password-login@example.com');
       assert.equal(store.readState(job.accountId, 'auth').email, 'password-login@example.com');
       assert.ok(!JSON.stringify(await request(`/jobs/${job.id}`)).includes(mockState.accountPassword));
+      const savedCredentials = store.readState(job.accountId, 'mailbox');
+      assert.ok(savedCredentials.sealed);
+      assert.ok(!JSON.stringify(savedCredentials).includes(mockState.accountPassword));
+      assert.ok(!store.rawState(job.accountId, 'mailbox').includes(mockState.accountPassword));
+      assert.equal((await request('/overview')).value.accounts.find((item) => item.id === job.accountId).mailboxSaved, true);
 
       mockState.passwordIdentifier = 'password-wrong@example.com';
       mockState.accountPassword = 'right-account-password';

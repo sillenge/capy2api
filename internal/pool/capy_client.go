@@ -34,6 +34,14 @@ type capyClient struct {
 	clientID                      string
 }
 
+const regionUnsupported = "region_unsupported"
+
+// A model-specific restriction is not an outage or an account-wide limit.
+// Do not echo upstream free-form error messages or change the requested model.
+func regionUnsupportedError() *capyError {
+	return &capyError{Status: http.StatusBadRequest, Code: regionUnsupported, Message: "Capy 在当前地区不提供所选模型，请选择其他可用模型，例如 particle/particle-1。"}
+}
+
 type capyError struct {
 	Status        int
 	Code, Message string
@@ -226,9 +234,15 @@ func (c *capyClient) app(ctx context.Context, method, pathname string, body any,
 		msg := fmt.Sprintf("上游返回 %d", resp.StatusCode)
 		var p struct {
 			Message string `json:"message"`
+			Code    string `json:"code"`
 		}
-		if json.Unmarshal(data, &p) == nil && p.Message != "" {
-			msg = p.Message
+		if json.Unmarshal(data, &p) == nil {
+			if p.Code == regionUnsupported {
+				return data, resp.StatusCode, regionUnsupportedError()
+			}
+			if p.Message != "" {
+				msg = p.Message
+			}
 		}
 		return data, resp.StatusCode, &capyError{Status: resp.StatusCode, Message: msg}
 	}

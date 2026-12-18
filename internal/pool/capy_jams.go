@@ -61,21 +61,35 @@ func (c *capyClient) events(ctx context.Context, id string, limit int) ([]capyEv
 		return nil, 0, e
 	}
 	path := "/orgs/" + url.PathEscape(org) + "/jams/" + url.PathEscape(id) + "/events?limit=" + fmt.Sprint(limit)
-	b, status, e := c.app(ctx, "GET", path, nil, true)
-	if e != nil {
-		return nil, status, e
+	var all []capyEvent
+	seen := map[string]bool{}
+	cursor := ""
+	for page := 0; page < 50; page++ {
+		endpoint := path
+		if cursor != "" {
+			endpoint += "&cursor=" + url.QueryEscape(cursor)
+		}
+		b, status, err := c.app(ctx, "GET", endpoint, nil, true)
+		if err != nil {
+			return nil, status, err
+		}
+		var out struct {
+			Items  []capyEvent `json:"items"`
+			Cursor string      `json:"cursor"`
+		}
+		if json.Unmarshal(b, &out) != nil || out.Items == nil {
+			if json.Unmarshal(b, &out.Items) != nil || out.Items == nil {
+				return nil, status, errors.New("上游 jam 事件格式无效")
+			}
+		}
+		all = append(all, out.Items...)
+		cursor = out.Cursor
+		if cursor == "" || seen[cursor] || len(out.Items) == 0 {
+			return all, status, nil
+		}
+		seen[cursor] = true
 	}
-	var out struct {
-		Items []capyEvent `json:"items"`
-	}
-	if json.Unmarshal(b, &out) == nil && out.Items != nil {
-		return out.Items, status, nil
-	}
-	var items []capyEvent
-	if json.Unmarshal(b, &items) != nil {
-		return nil, status, errors.New("上游 jam 事件格式无效")
-	}
-	return items, status, nil
+	return nil, 502, errors.New("上游对话事件分页过多")
 }
 
 func (c *capyClient) sendMessage(ctx context.Context, id, text, model string) (map[string]any, int, error) {

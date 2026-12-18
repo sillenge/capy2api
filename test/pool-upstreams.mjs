@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 import { WebSocketServer } from 'ws';
@@ -9,7 +10,20 @@ export async function poolUpstreams(agents, servers) {
   ws.on('connection', (socket) => socket.on('message', (bytes, binary) => {
     if (!binary) {
       const frame = JSON.parse(bytes.toString());
-      if (frame.type === 'hello') hellos.set(frame.deviceId, socket);
+      if (frame.type === 'hello') {
+        assert.deepEqual(frame.workspaces, []);
+        assert.equal(frame.drive, false);
+        assert.equal(frame.streamId, undefined);
+        socket.deviceId = frame.deviceId;
+        socket.worktreeBase = frame.worktreeBase;
+        socket.send(JSON.stringify({ type: 'session-config', backingId: 'test' }));
+      } else if (frame.type === 'workspaces-changed') {
+        assert.deepEqual(frame.workspaces, []);
+        socket.announced = true;
+      } else if (frame.type === 'ready') {
+        assert.equal(socket.announced, true);
+        hellos.set(socket.deviceId, socket);
+      }
     }
   }));
   await once(ws, 'listening');
@@ -17,6 +31,29 @@ export async function poolUpstreams(agents, servers) {
   const heartbeatStatus = new Map();
   const heartbeatCount = new Map();
   const jams = new Map();
+  const realtime = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  agents.push(realtime);
+  realtime.on('connection', (socket) => {
+    let token;
+    socket.on('message', (bytes) => {
+      const frame = JSON.parse(bytes.toString());
+      if (frame.type === 'auth') { token = frame.token; return; }
+      assert.equal(frame.type, 'subscribe');
+      assert.equal(frame.scopes.length, 1);
+      const jamId = frame.scopes[0].slice(4);
+      const jam = jams.get(jamId);
+      assert.equal(token, `fake-${jam.account}`);
+      if (jam.modelId !== 'fixture/live') return socket.close();
+      const send = (event, id = jamId) => socket.send(JSON.stringify({ type: 'delta', jamId: id, delta: { type: 'llm-event', event } }));
+      send({ type: 'text-delta', text: 'wrong jam' }, 'other');
+      send({ type: 'reasoning-delta', text: 'step' });
+      send({ type: 'text-delta', text: 'mo' });
+      send({ type: 'tool-input-start', id: 'answer', name: 'message_user' });
+      send({ type: 'tool-input-delta', id: 'answer', text: '{"text":"mock' });
+      socket.close(1011, 'fixture partial response');
+    });
+  });
+  await once(realtime, 'listening');
   const upstream = http.createServer(async (req, res) => {
     observedRequests.push([req.method, req.url]);
     const tokenPath = /^\/v1\/client\/sessions\/sess_([a-z]+)\/tokens$/.exec(new URL(req.url, 'http://localhost').pathname);
@@ -43,7 +80,26 @@ export async function poolUpstreams(agents, servers) {
       }
       const jam = jams.get(jamId);
       if (req.method === 'GET' && jam?.account === account) {
-        const data = events ? { items: [{ id: 'event-1', kind: 'assistant', payload: { blocks: [
+        if (jam.modelId === 'fixture/tools') {
+          const tool = { id: 'tool', kind: 'assistant', state: 'committed', payload: { blocks: [
+            { type: 'tool_use', toolName: 'read', toolCallId: 'call_read', args: { path: 'example.txt' } },
+          ] } };
+          const items = [tool];
+          if (jam.complete) items.push({ id: 'end', kind: 'assistant', state: 'committed', payload: { blocks: [
+            { type: 'tool_use', toolName: 'message_user', args: { state: 'final', text: 'tool received' } },
+          ] } });
+          return res.end(JSON.stringify(events ? { items } : { runStatus: jam.complete ? 'idle' : 'working' }));
+        }
+        if (jam.modelId === 'fixture/workspace') {
+          const data = events ? { items: jam.complete ? [{ id: 'answer', kind: 'assistant', state: 'committed',
+            payload: { blocks: [{ type: 'text', text: 'workspace ready' }], usage: { inputTokens: 8, outputTokens: 2 } } }] : [] }
+            : { runStatus: jam.complete ? 'idle' : 'working', status: 'active' };
+          return res.end(JSON.stringify(data));
+        }
+        if (events && jam.modelId === 'fixture/live' && !jam.complete) {
+          return res.end(JSON.stringify({ items: [] }));
+        }
+        const data = events ? { items: [{ id: 'event-1', kind: 'assistant', payload: { usage: { inputTokens: 12, outputTokens: 5 }, blocks: [
           { type: 'tool_use', toolName: 'message_user', toolCallId: 'mock-answer', args: { text: 'mock reply' } },
         ] } }] } : { servedModel: { modelId: jam.modelId } };
         return res.end(JSON.stringify(data));
@@ -74,5 +130,5 @@ export async function poolUpstreams(agents, servers) {
   proxyServer.listen(0, '127.0.0.1');
   await once(proxyServer, 'listening');
   const proxyBase = `http://127.0.0.1:${proxyServer.address().port}`;
-  return { ws, hellos, observedRequests, heartbeatStatus, heartbeatCount, jams, upstreamBase, proxyBase, proxyObservations };
+  return { ws, realtime, hellos, observedRequests, heartbeatStatus, heartbeatCount, jams, upstreamBase, proxyBase, proxyObservations };
 }

@@ -71,6 +71,23 @@ type lease struct {
 	once        sync.Once
 }
 
+// Engine.mu protects both the device state and its latest heartbeat.
+func (s *State) readyFor(a Account) bool {
+	return s != nil && s.Revision == a.Revision && s.Ready && s.heartbeat.healthy()
+}
+
+// Readiness is not a capacity reservation. Never expose other groups' state.
+func (e *Engine) hasReadyAccount(p *Pool, k Key) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, a := range p.Accounts {
+		if a.Enabled && permits(k, a) && e.states[a.ID].readyFor(a) {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) acquire(p *Pool, k Key, body chatBody) (*lease, int, string, int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -107,7 +124,7 @@ func (e *Engine) acquire(p *Pool, k Key, body chatBody) (*lease, int, string, in
 	}
 	var selected *State
 	var chosen Account
-	eligible := false
+	eligible, busy := false, false
 	selectedLoad := 0.0
 	for _, a := range p.Accounts {
 		if !a.Enabled || !permits(k, a) || (pinned != "" && pinned != a.ID) {
@@ -115,7 +132,11 @@ func (e *Engine) acquire(p *Pool, k Key, body chatBody) (*lease, int, string, in
 		}
 		eligible = true
 		s := e.states[a.ID]
-		if s == nil || !s.Ready || !s.heartbeat.healthy() || s.Revision != a.Revision || s.Active >= a.MaxConcurrency || s.CooldownUntil.After(now) {
+		if !s.readyFor(a) {
+			continue
+		}
+		if s.Active >= a.MaxConcurrency || s.CooldownUntil.After(now) {
+			busy = true
 			continue
 		}
 		load := float64(s.Active) / float64(a.MaxConcurrency)
@@ -128,11 +149,13 @@ func (e *Engine) acquire(p *Pool, k Key, body chatBody) (*lease, int, string, in
 		}
 	}
 	if selected == nil {
-		status := 503
-		if eligible {
-			status = 429
+		if busy {
+			return nil, 429, "此密钥范围内的就绪账号并发已满或正在冷却，请稍后重试", 5
 		}
-		return nil, status, "此密钥范围内暂无可用账号，请稍后重试", 5
+		if eligible {
+			return nil, 503, "账号尚未就绪，请检查管理页的设备通道和心跳状态", 5
+		}
+		return nil, 503, "此密钥范围内没有已启用的账号", 0
 	}
 	selected.Active++
 	selected.LastUsed = now

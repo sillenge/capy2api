@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -20,18 +21,18 @@ const (
 )
 
 type tunnel struct {
-	conn                          *websocket.Conn
-	writeMu                       sync.Mutex
-	mu                            sync.Mutex
-	streams                       map[uint32]*tunnelStream
-	budget                        int
-	notify                        chan struct{}
-	closed                        chan struct{}
-	closeOnce                     sync.Once
-	closeCode                     int
-	closeReason                   string
-	deviceID, token, worktreeBase string
-	handler                       func(context.Context, deviceRequest) (deviceResponse, error)
+	conn          *websocket.Conn
+	writeMu       sync.Mutex
+	mu            sync.Mutex
+	streams       map[uint32]*tunnelStream
+	budget        int
+	notify        chan struct{}
+	closed        chan struct{}
+	closeOnce     sync.Once
+	closeCode     atomic.Int32
+	configured    chan struct{}
+	configureOnce sync.Once
+	handler       func(context.Context, deviceRequest) (deviceResponse, error)
 }
 
 type tunnelStream struct {
@@ -60,17 +61,17 @@ type deviceResponse struct {
 
 type tunnelFrame struct {
 	Type            string            `json:"type"`
-	StreamID        uint32            `json:"streamId"`
-	Bytes           int               `json:"bytes"`
-	Reason          string            `json:"reason"`
+	StreamID        uint32            `json:"streamId,omitempty"`
+	Bytes           int               `json:"bytes,omitempty"`
+	Reason          string            `json:"reason,omitempty"`
 	ContractVersion int               `json:"contractVersion,omitempty"`
 	DeviceID        string            `json:"deviceId,omitempty"`
 	Hostname        string            `json:"hostname,omitempty"`
 	OS              string            `json:"os,omitempty"`
-	Workspaces      []any             `json:"workspaces,omitempty"`
+	Workspaces      []any             `json:"workspaces,omitzero"`
 	WorktreeBase    string            `json:"worktreeBase,omitempty"`
 	ClientVersion   string            `json:"clientVersion,omitempty"`
-	Drive           bool              `json:"drive,omitempty"`
+	Drive           *bool             `json:"drive,omitempty"`
 	Kind            string            `json:"kind,omitempty"`
 	Method          string            `json:"method,omitempty"`
 	Path            string            `json:"path,omitempty"`
@@ -78,6 +79,26 @@ type tunnelFrame struct {
 	Status          int               `json:"status,omitempty"`
 	ServiceMS       int64             `json:"serviceMs,omitempty"`
 	SinceOpenMS     int64             `json:"sinceOpenMs,omitempty"`
+}
+
+// Zero is the connection-level stream ID for credit, but is not a field
+// on hello, workspace announcements, ready or keepalive frames.
+func (f tunnelFrame) MarshalJSON() ([]byte, error) {
+	type wire tunnelFrame
+	if f.Type == "response" {
+		return json.Marshal(struct {
+			wire
+			ServiceMS   int64 `json:"serviceMs"`
+			SinceOpenMS int64 `json:"sinceOpenMs"`
+		}{wire(f), f.ServiceMS, f.SinceOpenMS})
+	}
+	if f.Type == "credit" {
+		return json.Marshal(struct {
+			wire
+			StreamID uint32 `json:"streamId"`
+		}{wire(f), f.StreamID})
+	}
+	return json.Marshal(wire(f))
 }
 
 func connectTunnel(ctx context.Context, endpoint, token, deviceID, root string, handler func(context.Context, deviceRequest) (deviceResponse, error)) (*tunnel, error) {
@@ -91,8 +112,8 @@ func connectTunnel(ctx context.Context, endpoint, token, deviceID, root string, 
 		return nil, errors.New("tunnel 连接失败")
 	}
 	conn.SetReadLimit(1 << 20)
-	t := &tunnel{conn: conn, streams: map[uint32]*tunnelStream{}, budget: tunnelTotalWindow, notify: make(chan struct{}), closed: make(chan struct{}), deviceID: deviceID, token: token, worktreeBase: root, handler: handler}
-	if err = t.send(tunnelFrame{Type: "hello", ContractVersion: 2, DeviceID: deviceID, Hostname: tunnelHostname(), OS: "linux", Workspaces: []any{}, WorktreeBase: root, ClientVersion: "0.1.0", Drive: false}); err != nil {
+	t := &tunnel{conn: conn, streams: map[uint32]*tunnelStream{}, budget: tunnelTotalWindow, notify: make(chan struct{}), closed: make(chan struct{}), configured: make(chan struct{}), handler: handler}
+	if err = t.send(tunnelFrame{Type: "hello", ContractVersion: 2, DeviceID: deviceID, Hostname: tunnelHostname(), OS: "linux", Workspaces: []any{}, WorktreeBase: root, ClientVersion: "0.1.0", Drive: new(bool)}); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -146,8 +167,7 @@ func (t *tunnel) readLoop(ctx context.Context) {
 		kind, msg, err := t.conn.ReadMessage()
 		if err != nil {
 			if ce, ok := err.(*websocket.CloseError); ok {
-				t.closeCode = ce.Code
-				t.closeReason = ce.Text
+				t.closeCode.Store(int32(ce.Code))
 			}
 			return
 		}
@@ -163,7 +183,7 @@ func (t *tunnel) close() {
 	t.closeOnce.Do(func() {
 		close(t.closed)
 		t.mu.Lock()
-		close(t.notify)
+		t.releaseNotifyLocked()
 		for _, s := range t.streams {
 			s.dead = true
 			s.bodyOnce.Do(func() { close(s.bodyReady) })

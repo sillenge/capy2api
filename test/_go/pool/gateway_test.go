@@ -112,6 +112,10 @@ func TestGatewayAuthenticationAndRoutes(t *testing.T) {
 		key, method, path, body string
 		status                  int
 	}{
+		{"", "GET", "/v1", "", 401},
+		{"first", "GET", "/", "", 200},
+		{"first", "GET", "/v1", "", 200},
+		{"first", "GET", "/v1/", "", 200},
 		{"", "GET", "/health", "", 401},
 		{"bad", "GET", "/v1/models", "", 401},
 		{"first", "GET", "/health", "", 200},
@@ -327,7 +331,7 @@ func TestSchedulerHeartbeatDoesNotCancelExistingLease(t *testing.T) {
 	f.engine.mu.Lock()
 	f.engine.states["alice"].heartbeat.err = "unhealthy"
 	f.engine.mu.Unlock()
-	if _, status, _, _ = f.engine.acquire(p, bound, chatBody{}); status != 429 {
+	if _, status, _, _ = f.engine.acquire(p, bound, chatBody{}); status != 503 {
 		t.Fatalf("bound lease should be rejected but got %d", status)
 	}
 	fallback, status, _, _ := f.engine.acquire(p, k, chatBody{})
@@ -354,10 +358,12 @@ func TestSchedulerUpdatesExistingKeysConcurrency(t *testing.T) {
 	f.pool.Keys[0].MaxConcurrency = 1
 	f.save(t)
 	code, body := f.request(t, "first", "GET", "/models", "")
+	expectStatus(t, code, 200, body)
+	code, body = f.request(t, "first", "POST", "/v1/chat/completions", `{"messages":[]}`)
 	expectStatus(t, code, 429, body)
 	f.pool.Keys[0].MaxConcurrency = 2
 	f.save(t)
-	code, body = f.request(t, "first", "GET", "/models", "")
+	code, body = f.request(t, "first", "POST", "/v1/chat/completions", `{"messages":[]}`)
 	expectStatus(t, code, 200, body)
 }
 
@@ -718,5 +724,16 @@ func TestGatewayUsageCapturesMetadataTrailerAfterStreamEOF(t *testing.T) {
 	}
 	if row.FirstTokenMS == nil || len(row.Routes) != 1 || row.Routes[0].ID != "px-test" || row.Routes[0].EgressIP != "203.0.113.7" {
 		t.Fatalf("stream timing or route metadata was not captured: %+v", row)
+	}
+}
+
+func TestGatewayKeepsNonStreamingErrorStatus(t *testing.T) {
+	f := newGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"error":{"code":null,"type":"invalid_request_error"}}`)
+	})
+	for range 3 {
+		code, body := f.request(t, "first", "POST", "/v1/chat/completions", `{"messages":[]}`)
+		expectStatus(t, code, 400, body)
 	}
 }

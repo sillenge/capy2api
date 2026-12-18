@@ -104,6 +104,13 @@ func firstString(m map[string]any, keys ...string) string {
 
 func (w *worker) invokeDevice(ctx context.Context, handler string, p map[string]any) map[string]any {
 	switch handler {
+	case "context_scan":
+		// The relay does not share the host's instructions or skills with clients.
+		return map[string]any{"kind": handler, "instructions": []any{}, "skills": []any{}, "nested": []any{}, "rules": []any{}}
+	case "volume_trees":
+		return map[string]any{"kind": handler, "trees": []any{}}
+	case "volume_reconcile":
+		return map[string]any{"kind": handler}
 	case "git_facts":
 		return w.gitFacts(p)
 	case "worktree_ensure":
@@ -113,7 +120,7 @@ func (w *worker) invokeDevice(ctx context.Context, handler string, p map[string]
 	case "ports":
 		return map[string]any{"kind": "ports", "ports": []any{}}
 	case "volume_prepare":
-		return map[string]any{"kind": "volume_prepare", "root": valueOr(firstString(p, "root"), w.root), "mounts": []any{}, "landing": false, "checkpoints": false, "bundleBatches": false, "legacyRootExists": false, "held": []any{}, "kept": []any{}}
+		return map[string]any{"kind": "volume_prepare", "root": valueOr(firstString(p, "root"), w.currentWorkspace()), "mounts": []any{}, "landing": false, "checkpoints": false, "bundleBatches": false, "legacyRootExists": false, "held": []any{}, "kept": []any{}}
 	case "volume_probe":
 		return map[string]any{"kind": "volume_probe", "mounts": mapMounts(p, "state", "stale")}
 	case "volume_landed":

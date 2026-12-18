@@ -3,6 +3,9 @@ package pool
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
 )
 
 var argumentKeys = map[string][]string{
@@ -16,12 +19,64 @@ var argumentKeys = map[string][]string{
 	"limit":   {"limit", "lines", "num_lines", "numLines", "count", "to"},
 }
 
-// buildToolArguments adapts Capy's fixed handler arguments to the first
-// matching key in the caller's JSON Schema. It intentionally mirrors the
-// adapter's historical behavior rather than attempting full schema validation.
-func buildToolArguments(handler string, args map[string]any, tool *clientToolSpec) map[string]any {
-	if args == nil {
-		args = map[string]any{}
+type argumentSchema struct {
+	Properties map[string]json.RawMessage `json:"properties"`
+	Required   []string                   `json:"required"`
+	Additional json.RawMessage            `json:"additionalProperties"`
+}
+
+type toolArgumentError struct{ message string }
+
+func (e *toolArgumentError) Error() string { return e.message }
+
+// Adapt the top-level argument names, not the contents of user files or commands.
+// Forward only declared extensions; private handler metadata must stay private.
+func buildToolArguments(handler string, args map[string]any, tool *clientToolSpec) (map[string]any, error) {
+	if tool == nil {
+		return args, nil
+	}
+	var schema argumentSchema
+	if len(tool.Params) > 0 && json.Unmarshal(tool.Params, &schema) != nil {
+		return nil, &toolArgumentError{fmt.Sprintf("工具 %q 的参数 Schema 无效", tool.Name)}
+	}
+	strict := string(schema.Additional) == "false"
+	required := make(map[string]bool, len(schema.Required))
+	for _, key := range schema.Required {
+		required[key] = true
+	}
+	out := make(map[string]any)
+	for key, v := range args {
+		if _, ok := schema.Properties[key]; ok || (!strict && required[key]) {
+			out[key] = v
+		}
+	}
+	// Prefer a required alias over an optional one. Never synthesize an empty
+	// command, path or file content when the upstream argument is absent.
+	mapField := func(group, fallback string, sources ...string) {
+		dest := ""
+		for _, key := range argumentKeys[group] {
+			if _, ok := schema.Properties[key]; !ok && (strict || !required[key]) {
+				continue
+			}
+			if dest == "" || required[key] {
+				dest = key
+			}
+			if required[key] {
+				break
+			}
+		}
+		if dest == "" {
+			if strict {
+				return
+			}
+			dest = fallback
+		}
+		for _, src := range sources {
+			if v, ok := args[src]; ok && v != nil {
+				out[dest] = v
+				return
+			}
+		}
 	}
 	kind := ""
 	for _, item := range forwardableToolKinds {
@@ -30,77 +85,79 @@ func buildToolArguments(handler string, args map[string]any, tool *clientToolSpe
 			break
 		}
 	}
-	if kind == "" {
-		return args
-	}
-	properties := schemaProperties(tool)
-	pick := func(group, fallback string) string {
-		for _, candidate := range argumentKeys[group] {
-			if _, ok := properties[candidate]; ok {
-				return candidate
-			}
-		}
-		return fallback
-	}
-	value := func(keys ...string) any {
-		for _, key := range keys {
-			if v, ok := args[key]; ok && v != nil {
-				return v
-			}
-		}
-		return nil
-	}
-	str := func(v any) string {
-		if v == nil {
-			return ""
-		}
-		return jsString(v)
-	}
+	var description string
 	switch kind {
 	case "run":
-		return map[string]any{pick("command", "command"): str(value("command", "cmd", "script"))}
+		mapField("command", "command", "command", "cmd", "script")
+		description = "Run a shell command"
 	case "read":
-		out := map[string]any{pick("path", "path"): str(value("path", "file_path"))}
-		if offset, ok := args["offset"].(json.Number); ok {
-			out[pick("offset", "offset")] = offset
-		} else if offset, ok := args["offset"].(float64); ok {
-			out[pick("offset", "offset")] = offset
-		}
-		if limit, ok := args["limit"].(json.Number); ok {
-			out[pick("limit", "limit")] = limit
-		} else if limit, ok := args["limit"].(float64); ok {
-			out[pick("limit", "limit")] = limit
-		}
-		return out
+		mapField("path", "path", "path", "file_path")
+		mapField("offset", "offset", "offset")
+		mapField("limit", "limit", "limit")
+		description = "Read a file"
 	case "write":
-		return map[string]any{
-			pick("path", "path"):       str(value("path", "file_path")),
-			pick("content", "content"): str(value("content")),
-		}
+		mapField("path", "path", "path", "file_path")
+		mapField("content", "content", "content")
+		description = "Write a file"
 	case "edit":
-		return map[string]any{
-			pick("path", "path"):      str(value("path", "file_path")),
-			pick("old", "old_string"): str(value("oldString", "old_string")),
-			pick("new", "new_string"): str(value("newString", "new_string")),
-		}
+		mapField("path", "path", "path", "file_path")
+		mapField("old", "old_string", "oldString", "old_string")
+		mapField("new", "new_string", "newString", "new_string")
+		description = "Edit a file"
 	case "patch":
-		return map[string]any{pick("patch", "patch"): str(value("patch", "diff"))}
+		mapField("patch", "patch", "patch", "diff")
+		description = "Apply a patch"
 	default:
-		return args
+		return args, nil
 	}
+	for _, key := range schema.Required {
+		v, ok := out[key]
+		if key == "description" {
+			text, _ := v.(string)
+			if strings.TrimSpace(text) != "" {
+				continue
+			}
+			raw, declared := schema.Properties[key]
+			if (!strict || declared) && acceptsDescription(raw, description) {
+				out[key] = description
+				continue
+			}
+		} else if ok {
+			continue
+		}
+		return nil, &toolArgumentError{fmt.Sprintf("工具 %q 缺少可用的必填参数 %q，无法自动补齐", tool.Name, key)}
+	}
+	return out, nil
 }
 
-func schemaProperties(tool *clientToolSpec) map[string]json.RawMessage {
-	if tool == nil || len(tool.Params) == 0 {
-		return nil
+// Do not invent a value for a non-string or constrained description.
+func acceptsDescription(raw json.RawMessage, description string) bool {
+	if len(raw) == 0 || string(raw) == "true" {
+		return true
 	}
-	var schema struct {
-		Properties map[string]json.RawMessage `json:"properties"`
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return false
 	}
-	if json.Unmarshal(tool.Params, &schema) != nil {
-		return nil
+	for name, value := range fields {
+		switch name {
+		case "type":
+			var types []string
+			if string(value) != `"string"` && (json.Unmarshal(value, &types) != nil || !slices.Contains(types, "string")) {
+				return false
+			}
+		case "minLength", "maxLength":
+			var n int
+			// All generated descriptions are ASCII.
+			if json.Unmarshal(value, &n) != nil || (name == "minLength" && len(description) < n) || (name == "maxLength" && len(description) > n) {
+				return false
+			}
+		case "description", "title", "examples", "default", "$comment":
+		default:
+			return false
+		}
 	}
-	return schema.Properties
+	return true
 }
 
 // rewriteToolCallPayload translates private Capy handler names and arguments
@@ -201,20 +258,22 @@ func rewriteToolCall(rawCall json.RawMessage, scope privateToolScope) (json.RawM
 			break
 		}
 	}
-	var args map[string]any
-	if rawArgs := fn["arguments"]; len(rawArgs) > 0 {
-		var asText string
-		if json.Unmarshal(rawArgs, &asText) == nil {
-			dec := json.NewDecoder(bytes.NewBufferString(asText))
-			dec.UseNumber()
-			_ = dec.Decode(&args)
-		} else {
-			dec := json.NewDecoder(bytes.NewReader(rawArgs))
-			dec.UseNumber()
-			_ = dec.Decode(&args)
-		}
+	rawArgs := fn["arguments"]
+	var asText string
+	if len(rawArgs) > 0 && rawArgs[0] == '"' && json.Unmarshal(rawArgs, &asText) == nil {
+		rawArgs = []byte(asText)
 	}
-	mappedArgs, err := json.Marshal(buildToolArguments(handler, args, target))
+	var args map[string]any
+	dec := json.NewDecoder(bytes.NewReader(rawArgs))
+	dec.UseNumber()
+	if !json.Valid(rawArgs) || dec.Decode(&args) != nil || args == nil {
+		return nil, false, &toolArgumentError{fmt.Sprintf("工具 %q 的参数不是有效的 JSON 对象", mappedName)}
+	}
+	adapted, err := buildToolArguments(handler, args, target)
+	if err != nil {
+		return nil, false, err
+	}
+	mappedArgs, err := json.Marshal(adapted)
 	if err != nil {
 		return nil, false, err
 	}

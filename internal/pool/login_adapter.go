@@ -164,7 +164,7 @@ func (q *loginQueue) applyLoginEvent(j *loginJob, ev loginEvent) error {
 		// the old refresh token may already be revoked by the mail provider.
 		if j.usesSavedMailbox {
 			db := q.runtime.engine.Store.db
-			if err = db.putMailbox(db, j.account.ID, mailboxDoc, mail); err != nil {
+			if err = db.writeAccountMailbox(db, j.account.ID, mail, nil); err != nil {
 				return errors.New("保存邮箱凭据失败，请检查状态数据库")
 			}
 		}

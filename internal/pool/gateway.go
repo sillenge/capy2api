@@ -47,9 +47,11 @@ func (h *gatewayHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Method + " " + r.URL.Path {
+	case "GET /", "GET /v1", "GET /v1/":
+		server.JSON(w, 200, map[string]any{"ok": true, "endpoints": []string{"/v1/models", "/v1/chat/completions", "/health"}})
 	case "GET /health":
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"ok":true,"mode":"pool"}`)
+		w.Header().Set("Cache-Control", "no-store")
+		server.JSON(w, 200, map[string]any{"ok": true, "mode": "pool", "ready": h.engine.hasReadyAccount(p, k), "defaultModel": h.models.defaultID})
 	case "GET /v1/models", "GET /models":
 		h.listModels(w, p, k)
 	case "POST /v1/chat/completions", "POST /chat/completions":
@@ -79,20 +81,27 @@ func (h *gatewayHandler) reserve(w http.ResponseWriter, p *Pool, k Key, body cha
 		if retry > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(retry))
 		}
-		server.OpenAIError(w, status, message, "rate_limit_error")
+		kind := "invalid_request_error"
+		if status == http.StatusTooManyRequests {
+			kind = "rate_limit_error"
+		} else if status >= 500 {
+			kind = "server_error"
+		}
+		server.OpenAIError(w, status, message, kind)
 		return nil
 	}
 	return lease
 }
 
 func (h *gatewayHandler) listModels(w http.ResponseWriter, p *Pool, k Key) {
-	// Discovery retains the same account scope, availability and per-key limits.
-	lease := h.reserve(w, p, k, chatBody{})
-	if lease == nil {
-		return
+	// The catalog is local. Check scope without reserving chat capacity.
+	for _, a := range p.Accounts {
+		if a.Enabled && permits(k, a) {
+			h.models.serve(w)
+			return
+		}
 	}
-	defer lease.release()
-	h.models.serve(w)
+	server.OpenAIError(w, http.StatusServiceUnavailable, "此密钥范围内没有已启用的账号", "server_error")
 }
 
 func (h *gatewayHandler) chat(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +145,10 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 	capture := &statusCaptureWriter{ResponseWriter: w}
 	w = capture
 	defer func() {
-		record.Status = capture.status
+		// SSE can report an upstream failure after sending HTTP 200.
+		if record.Status == 0 {
+			record.Status = capture.status
+		}
 		if record.Status == 0 {
 			record.Status = http.StatusOK
 		}
@@ -144,11 +156,6 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 		// Usage is best effort; the response has already been sent.
 		_ = h.engine.Store.db.appendUsage(record)
 	}()
-	// The private prompt metadata is always generated here, never trusted from a
-	// public caller. The account adapter consumes it only when creating a new
-	// conversation; tool-result backfills still take precedence there.
-	metadata, _ := json.Marshal(preparePrompt(fields["messages"], h.capabilityHint))
-	fields[privatePromptField] = metadata
 	scope, scopeErr := prepareToolScope(fields["tools"], fields["tool_choice"], fields["parallel_tool_calls"])
 	if scopeErr != nil {
 		kind := "invalid_request_error"
@@ -163,6 +170,11 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 		}
 		return
 	}
+	// Do not promise command execution to callers who have not allowed it.
+	// Always replace client-supplied private metadata before forwarding.
+	hint := h.capabilityHint && isAllowedToolHandler(scope, "bash")
+	metadata, _ := json.Marshal(preparePrompt(fields["messages"], hint))
+	fields[privatePromptField] = metadata
 	toolMetadata, _ := json.Marshal(scope)
 	fields[privateToolScopeField] = toolMetadata
 	model, _ := json.Marshal(resolvedModel)
@@ -205,7 +217,7 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
-	observe := lease.inspector()
+	observe := lease.responseInspector(&record)
 	if strings.Contains(response.Header.Get("Content-Type"), "text/event-stream") {
 		w.WriteHeader(response.StatusCode)
 		inspect := func(frame []byte) error {
@@ -218,6 +230,13 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 		if err := forwardSSE(w, response.Body, inspect, func(frame []byte) ([]byte, error) {
 			return rewriteToolCallPayload(frame, scope)
 		}); err != nil {
+			var invalid *toolArgumentError
+			if errors.As(err, &invalid) {
+				record.Status = http.StatusBadGateway
+				stream := accountSSE{w: w}
+				stream.writeError(chatErrorPayload(record.Status, invalid.Error(), ""))
+				return
+			}
 			panic(http.ErrAbortHandler)
 		}
 		return
@@ -227,16 +246,28 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 		server.OpenAIError(w, 502, "账号响应读取失败或过大", "server_error")
 		return
 	}
-	if len(payload) > 0 && (strings.Contains(response.Header.Get("Content-Type"), "json") || json.Valid(payload)) {
-		if err := observe(payload); err != nil {
-			server.OpenAIError(w, 502, "账号响应格式或工具归属异常", "server_error")
-			return
-		}
+	// For non-streaming errors the HTTP status already determined cooldown.
+	// A missing or string error.code must not turn a 400 into a second 502.
+	if response.StatusCode >= 400 {
+		w.WriteHeader(response.StatusCode)
+		w.Write(payload)
+		return
 	}
 	if len(scope.HandlerTools) > 0 && json.Valid(payload) {
 		payload, err = rewriteToolCallPayload(payload, scope)
 		if err != nil {
-			server.OpenAIError(w, 502, "账号工具响应无法映射", "server_error")
+			msg := "账号工具响应无法映射"
+			var invalid *toolArgumentError
+			if errors.As(err, &invalid) {
+				msg = invalid.Error()
+			}
+			server.OpenAIError(w, 502, msg, "server_error")
+			return
+		}
+	}
+	if len(payload) > 0 && (strings.Contains(response.Header.Get("Content-Type"), "json") || json.Valid(payload)) {
+		if err := observe(payload); err != nil {
+			server.OpenAIError(w, 502, "账号响应格式或工具归属异常", "server_error")
 			return
 		}
 	}

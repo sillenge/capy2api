@@ -116,6 +116,7 @@ func (r *runtime) startAccount(a Account) {
 		LocalKey:    s.Secret,
 		TimeoutMS:   r.engine.timeout.Milliseconds(),
 		StrictModel: r.strictModel,
+		Realtime:    r.realtime,
 		Archive:     r.archive,
 	}
 

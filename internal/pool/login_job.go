@@ -60,6 +60,7 @@ type loginJob struct {
 	cookie           *string
 	signupPassword   *string
 	password         *string
+	accountPassword  string
 	mailbox          *mailboxConfig
 	usesSavedMailbox bool
 	lock             *os.File

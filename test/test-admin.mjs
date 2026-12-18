@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { WebSocketServer } from 'ws';
 import { once } from 'node:events';
 import { root, launchGateway, stop, stopGateways, until } from './gateway-fixture.mjs';
 import { mailboxFixture, mailboxTls } from './mailbox-fixture.mjs';
@@ -50,7 +51,7 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 async function launch(data = store.POOL_DIR) {
-  const command = await launchGateway(temp, data, browserTest);
+  const command = await launchGateway(temp, data, browserTest, `ws://127.0.0.1:${mock.address().port}/tunnel`);
   ({ base, setupToken } = command);
   return command;
 }
@@ -189,6 +190,21 @@ const mock = http.createServer(async (req, res) => {
     mockState.onboardingRequests.push({ path: pathname, body });
     return reply({ preferredOrgId: body.preferredOrgId });
   }
+  if (pathname === '/app/orgs/org_admin/jams' && req.method === 'POST') {
+    assert.equal(req.headers.authorization, `Bearer ${jwt}`);
+    const body = JSON.parse(raw);
+    assert.equal(body.device.deviceId, 'device-1');
+    assert.match(body.message, /login relay test/);
+    mockState.jam = body;
+    return reply({ id: body.jamId });
+  }
+  if (mockState.jam) {
+    const path = `/app/orgs/org_admin/jams/${mockState.jam.jamId}`;
+    if (pathname === path) return reply({ status: 'idle', servedModel: mockState.jam.model });
+    if (pathname === `${path}/events`) return reply({ items: [{ id: 'event-1', kind: 'assistant',
+      payload: { blocks: [{ type: 'text', text: 'login relay ok' }] } }] });
+    if (pathname === '/app/orgs/org_admin/jams/archive') return reply({});
+  }
   if (pathname === '/app/devices/enroll') {
     if (mockState.rejectEnroll) { res.statusCode = 403; return reply({ message: 'Enrollment blocked' }); }
     const body = JSON.parse(raw);
@@ -198,6 +214,16 @@ const mock = http.createServer(async (req, res) => {
   }
   res.statusCode = 404;
   reply({ message: 'Unexpected mock request' });
+});
+
+const tunnel = new WebSocketServer({ server: mock, path: '/tunnel' });
+tunnel.on('connection', (socket, req) => {
+  assert.equal(req.headers.authorization, 'Bearer private-device-token');
+  socket.on('message', (bytes) => {
+    const frame = JSON.parse(bytes.toString());
+    if (frame.type === 'hello') socket.send(JSON.stringify({ type: 'session-config' }));
+    if (frame.type === 'ping') socket.send(JSON.stringify({ type: 'pong' }));
+  });
 });
 
 try {
@@ -355,6 +381,7 @@ try {
 } finally {
   await mailbox?.close();
   await stopGateways();
+  tunnel.close();
   for (const server of servers) {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

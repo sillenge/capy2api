@@ -81,6 +81,10 @@ func TestGatewayModelCatalogDoesNotContactAdapter(t *testing.T) {
 		t.Error("model discovery forwarded to account adapter")
 		w.WriteHeader(500)
 	})
+	// A configured account can be reconnecting before its first heartbeat.
+	f.pool.Keys[0].AccountID = "alice"
+	f.save(t)
+	f.engine.states["alice"].Ready = false
 	for _, route := range []string{"/v1/models", "/models"} {
 		code, body := f.request(t, "first", http.MethodGet, route, "")
 		expectStatus(t, code, 200, body)
@@ -88,6 +92,8 @@ func TestGatewayModelCatalogDoesNotContactAdapter(t *testing.T) {
 			t.Fatalf("model missing: %s", body)
 		}
 	}
+	code, body := f.request(t, "first", http.MethodPost, "/v1/chat/completions", `{"messages":[]}`)
+	expectStatus(t, code, http.StatusServiceUnavailable, body)
 }
 
 func TestGatewayCreatesPrivatePromptMetadata(t *testing.T) {

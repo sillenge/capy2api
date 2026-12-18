@@ -33,10 +33,10 @@ export function startGateway(cwd, env) {
   return command;
 }
 
-export async function launchGateway(temp, data, browserTest) {
+export async function launchGateway(temp, data, browserTest, tunnelURL = 'ws://127.0.0.1:1') {
   const config = path.join(temp, 'config.json');
   writeFileSync(config, JSON.stringify({ host: '127.0.0.1', port: 0, browserTest }), { mode: 0o600 });
-  const command = startGateway(root, { ...process.env, CAPY_RELAY_DATA: data, CAPY_CONFIG_FILE: config, CAPY_TUNNEL_URL: 'ws://127.0.0.1:1' });
+  const command = startGateway(root, { ...process.env, CAPY_RELAY_DATA: data, CAPY_CONFIG_FILE: config, CAPY_TUNNEL_URL: tunnelURL });
   await until(() => {
     if (command.exitCode !== null) throw new Error(command.output);
     return command.output.includes('Go 网关已启动');
