@@ -25,6 +25,10 @@ var errSignupLoad = errors.New("官网页面加载失败")
 // address is already registered.
 var ErrSignupRegistered = errors.New("邮箱已完成注册")
 
+// ErrSignupCompleted means the account registration succeeded (the onboarding
+// page appeared) even if later browser steps timed out or exited.
+var ErrSignupCompleted = errors.New("邮箱注册完成")
+
 // Signup is supplied for one task over the supervisor pipe, never in the
 // browser command line, fixture, progress frames or stored service settings.
 type Signup struct {
@@ -132,7 +136,7 @@ func (b *signupBrowser) evaluateStatus(expression string) (string, error) {
 		return "", err
 	}
 	switch value {
-	case "done", "wait", "stop", "registered", "load_error":
+	case "done", "wait", "stop", "completed", "registered", "load_error":
 		return value, nil
 	default:
 		return "", errors.New("注册页面状态异常")
@@ -156,19 +160,19 @@ func (b *signupBrowser) evaluate(expression string) (bool, error) {
 	}
 }
 
-func (b *signupBrowser) runSignupPage(ctx context.Context, bootstrap string, signup *Signup, stopped <-chan struct{}, emit func(string) error) error {
+func (b *signupBrowser) runSignupPage(ctx context.Context, bootstrap string, signup *Signup, stopped <-chan struct{}, emit func(string) error, onComplete func() error) error {
 	// Chrome owns the navigation request and all subsequent form traffic.
 	if _, err := b.evaluate(`location.replace("` + signupURL + `sign-up"); "done"`); err != nil {
 		return err
 	}
-	return b.runPageSteps(ctx, signup, signupPageSteps, bootstrap, stopped, emit)
+	return b.runPageSteps(ctx, signup, signupPageSteps, bootstrap, stopped, emit, onComplete)
 }
 
-func (b *signupBrowser) runOnboarding(ctx context.Context, bootstrap string, signup *Signup, stopped <-chan struct{}, emit func(string) error) error {
-	return b.runPageSteps(ctx, signup, onboardingSteps, bootstrap, stopped, emit)
+func (b *signupBrowser) runOnboarding(ctx context.Context, bootstrap string, signup *Signup, stopped <-chan struct{}, emit func(string) error, onComplete func() error) error {
+	return b.runPageSteps(ctx, signup, onboardingSteps, bootstrap, stopped, emit, onComplete)
 }
 
-func (b *signupBrowser) runPageSteps(ctx context.Context, signup *Signup, steps []step, bootstrap string, stopped <-chan struct{}, emit func(string) error) error {
+func (b *signupBrowser) runPageSteps(ctx context.Context, signup *Signup, steps []step, bootstrap string, stopped <-chan struct{}, emit func(string) error, onComplete func() error) error {
 	for _, step := range steps {
 		args, err := json.Marshal(map[string]any{"step": step.name, "site": signupURL, "bootstrap": bootstrap, "account": signup})
 		if err != nil {
@@ -182,6 +186,14 @@ func (b *signupBrowser) runPageSteps(ctx context.Context, signup *Signup, steps 
 			}
 			if status == "registered" {
 				return ErrSignupRegistered
+			}
+			if status == "completed" {
+				if onComplete != nil {
+					if err := onComplete(); err != nil {
+						return err
+					}
+				}
+				continue
 			}
 			if status == "done" {
 				break

@@ -13,3 +13,8 @@
   .setting-row { gap: 12px; align-items: flex-start; }
   .setting-row:first-child { flex-direction: column; }
 }
+.group-settings { margin-top: 20px; padding: 20px 22px; }
+.group-settings h2 { margin-bottom: 8px; }
+.group-list { list-style: none; margin: 14px 0; padding: 0; }
+.group-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border-soft); }
+.group-list li:last-child { border-bottom: 0; }

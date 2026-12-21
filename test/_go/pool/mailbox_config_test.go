@@ -70,6 +70,15 @@ func TestMailboxBatchFormats(t *testing.T) {
 	if cfg := inputs[2].normalizedMailbox; cfg.Auth != "oauth2" || cfg.Password != "" || cfg.RefreshToken != "refresh" || cfg.Tenant != "common" {
 		t.Fatal("OAuth batch lost settings")
 	}
+	// Four-column rows log in with the second column as the Capy password while
+	// keeping the OAuth token for verification-code lookups.
+	if inputs[2].Password == nil || *inputs[2].Password != "ignored" {
+		t.Fatal("four-column row did not use the second column as the Capy password")
+	}
+	blank, _, err := parseMailboxImport("nopass@outlook.com--------id----refresh", nil)
+	if err != nil || len(blank) != 1 || blank[0].Password != nil || blank[0].normalizedMailbox == nil {
+		t.Fatalf("blank password should stay an email-code login: %+v, %v", blank, err)
+	}
 	wrapped, _, err := parseMailboxImport("wrapped@outlook.com----ignored----id----M.Ctoken$$\r\nD*continued", nil)
 	if err != nil || len(wrapped) != 1 || wrapped[0].normalizedMailbox.RefreshToken != "M.Ctoken$$D*continued" {
 		t.Fatalf("wrapped Refresh Token was not joined: %v", err)

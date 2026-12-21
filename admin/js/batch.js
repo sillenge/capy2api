@@ -29,6 +29,11 @@ export function renderBatchControls(kind) {
   all.disabled = busy || !boxes.length;
   $(`${kind}-selected`).textContent = `已选 ${selected.size} 项`;
   for (const button of document.querySelectorAll(`[data-batch="${kind}"]`)) button.disabled = busy || !selected.size;
+  if (kind === 'accounts') {
+    const target = $('accounts-move-group');
+    $('accounts-move').disabled = busy || !selected.size || !target.value;
+    $('accounts-select-group').disabled = busy || !batchRows('accounts').length;
+  }
 }
 
 export function addBatchCheckbox(row, kind, record) {
@@ -93,6 +98,41 @@ for (const kind of Object.keys(batches)) {
 for (const button of document.querySelectorAll('[data-batch]')) {
   button.addEventListener('click', () => runBatch(button.dataset.batch, button.dataset.action));
 }
+$('accounts-select-group').addEventListener('click', () => {
+  // Selecting a group ignores the status filter so the whole group is selected.
+  if (state.accountFilter !== 'all') {
+    state.accountFilter = 'all';
+    const status = $('account-status-filter');
+    status.value = 'all';
+    status.dispatchEvent(new Event('change'));
+  }
+  const selection = batches.accounts.selected;
+  for (const row of batchRows('accounts')) selection.add(row.id);
+  renderBatchControls('accounts');
+});
+$('accounts-move').addEventListener('click', async () => {
+  const batch = batches.accounts;
+  const group = $('accounts-move-group').value;
+  const records = batchRows('accounts').filter((row) => batch.selected.has(row.id));
+  if (batch.busy || !records.length || !group) return;
+  const session = state.csrf;
+  const message = $('accounts-batch-result');
+  batch.busy = true;
+  renderBatchControls('accounts');
+  message.textContent = '正在移动账号…';
+  try {
+    const result = await api('/accounts/move', { ids: records.map((row) => row.id), group });
+    if (state.csrf !== session) return;
+    batch.selected.clear();
+    message.textContent = `已将 ${result.moved} 个账号移动到「${group}」。`;
+    await refresh();
+  } catch (error) {
+    if (state.csrf === session) message.textContent = error.message;
+  } finally {
+    batch.busy = false;
+    renderBatchControls('accounts');
+  }
+});
 
 export function resetBatches() {
   for (const kind of Object.keys(batches)) {

@@ -144,8 +144,16 @@ func Worker(parent context.Context, in io.Reader, out io.Writer) error {
 			seq = len(plan) - 1
 			return nil
 		}
+		notifyCompleted := func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			if err := enc.Encode(frame(start.Task, seq+1, "signup_complete")); err != nil {
+				return errors.New("无法通知主进程邮箱注册完成")
+			}
+			return nil
+		}
 		registered := false
-		if err := browser.runSignupPage(ctx, page.url, cfg.Signup, stopped, emit); err != nil {
+		if err := browser.runSignupPage(ctx, page.url, cfg.Signup, stopped, emit, notifyCompleted); err != nil {
 			if errors.Is(err, ErrSignupRegistered) {
 				if err := sendRegistered(); err != nil {
 					return err
@@ -174,7 +182,7 @@ func Worker(parent context.Context, in io.Reader, out io.Writer) error {
 			if err := emit("code_filled"); err != nil {
 				return err
 			}
-			if err := browser.runOnboarding(ctx, page.url, cfg.Signup, stopped, emit); err != nil {
+			if err := browser.runOnboarding(ctx, page.url, cfg.Signup, stopped, emit, notifyCompleted); err != nil {
 				if errors.Is(err, ErrSignupRegistered) {
 					if err := sendRegistered(); err != nil {
 						return err

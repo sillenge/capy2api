@@ -21,6 +21,9 @@ export async function refresh() {
     state.proxies = result.proxies || [];
     state.health = result.health || null;
     state.jobs = result.jobs || [];
+    state.groups = result.groups?.length ? result.groups : ['default'];
+    state.defaultGroup = result.defaultGroup || 'default';
+    state.pools = result.pools || null;
     state.browserConfigured = result.browserTest === true;
     state.browserWindow = result.browserWindow === true;
     // A settings save may have completed while this overview was in flight.

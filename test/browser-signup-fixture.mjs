@@ -51,7 +51,11 @@ export async function browserSignupFixture(root, temp, listen) {
               document.getElementById('skip').onclick = () => { stage = 4; show(); };
             } else {
               render('<main><h1>A few things worth turning on</h1><button type="button" id="next">Continue</button></main>');
-              document.getElementById('next').onclick = () => { fetch('/workspace-created'); };
+              document.getElementById('next').onclick = () => {
+                fetch('/workspace-created').finally(() => {
+                  render('<main><h1>Welcome</h1></main>');
+                });
+              };
             }
           };
           show();
@@ -115,5 +119,6 @@ export async function browserSignupFixture(root, temp, listen) {
     emailTaken() { taken = true; },
     clearTaken() { taken = false; },
     failSignup() { signupStatus = 503; },
+    allowSignup() { signupStatus = 200; },
   };
 }

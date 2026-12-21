@@ -202,6 +202,43 @@ export async function testAccounts({ test, request, jobUntil, completed, store, 
       }
     }
   });
+  await test('重新登录使用本地保存的旧密码，不要求再次输入', async () => {
+    const previousEmail = mockState.sessionEmail;
+    mockState.sessionEmail = 'saved-password@example.com';
+    mockState.passwordIdentifier = 'saved-password@example.com';
+    mockState.accountPassword = 'saved-account-password';
+    const created = [];
+    try {
+      const { value: job } = await request('/account-login', {
+        email: 'saved-password@example.com', password: mockState.accountPassword,
+      }, { status: 202 });
+      created.push(job.accountId);
+      await completed(job.id);
+      const saved = (await request('/overview')).value.accounts.find((item) => item.id === job.accountId);
+      assert.equal(saved.passwordSaved, true);
+      const { value: relogin } = await request('/account-login', {
+        accountId: job.accountId, useSavedPassword: true,
+      }, { status: 202 });
+      assert.equal(relogin.method, 'password');
+      assert.equal(relogin.existing, true);
+      await completed(relogin.id);
+      assert.equal(store.loadPool().accounts.find((item) => item.id === job.accountId).enabled, true);
+      await request('/account-login', {
+        accountId: job.accountId, useSavedPassword: true, password: 'another-password',
+      }, { status: 400 });
+      await request('/account-login', {
+        accountId: secondAccount, email: 'saved-password@example.com', useSavedPassword: true,
+      }, { status: 400 });
+    } finally {
+      mockState.passwordIdentifier = undefined;
+      mockState.accountPassword = undefined;
+      mockState.sessionEmail = previousEmail;
+      for (const id of created) {
+        store.editPool((pool) => { pool.accounts = pool.accounts.filter((item) => item.id !== id); });
+        fs.rmSync(store.accountDir(id), { recursive: true, force: true });
+      }
+    }
+  });
   await test('登录成功后需要时自动完成 onboarding 五个步骤', async () => {
     const previousEmail = mockState.sessionEmail;
     mockState.sessionEmail = 'onboarding-login@example.com';

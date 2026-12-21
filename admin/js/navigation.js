@@ -56,8 +56,76 @@ for (const button of document.querySelectorAll('[data-tab]')) {
 }
 $('browser-account-manage').addEventListener('click', () => setTab('mail-index'));
 let settingsDirty = false;
+const groupNamePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
+function renderGroupSettings() {
+  const list = $('group-list');
+  list.replaceChildren();
+  for (const group of state.groups) {
+    const item = document.createElement('li');
+    const choice = document.createElement('label');
+    choice.className = 'demo-choice';
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'group-default';
+    radio.checked = group === state.defaultGroup;
+    radio.addEventListener('change', () => {
+      if (radio.checked) saveGroups(state.groups, group);
+    });
+    choice.append(radio, document.createTextNode(group));
+    item.append(choice);
+    if (group === state.defaultGroup) {
+      const badge = document.createElement('span');
+      badge.className = 'muted';
+      badge.textContent = '默认分组';
+      item.append(badge);
+    } else {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'text-button danger';
+      remove.textContent = '删除';
+      remove.addEventListener('click', () => {
+        if (window.confirm(`删除分组「${group}」？其中的账号和密钥会移动到默认分组「${state.defaultGroup}」。`)) {
+          saveGroups(state.groups.filter((name) => name !== group), state.defaultGroup);
+        }
+      });
+      item.append(remove);
+    }
+    list.append(item);
+  }
+}
+
+async function saveGroups(groups, defaultGroup) {
+  $('group-error').textContent = '';
+  try {
+    const result = await api('/account-groups', { groups, defaultGroup });
+    state.groups = result.groups;
+    state.defaultGroup = result.defaultGroup;
+    renderGroupSettings();
+    toast('账号分组已更新');
+    await refresh();
+  } catch (error) {
+    $('group-error').textContent = error.message;
+  }
+}
+
+$('group-add').addEventListener('click', () => {
+  const name = $('group-name').value.trim();
+  if (!name) { $('group-error').textContent = '请填写分组名称'; return; }
+  if (!groupNamePattern.test(name)) {
+    $('group-error').textContent = '分组名称只能包含字母、数字、下划线和短横线，且以字母或数字开头';
+    return;
+  }
+  if (state.groups.includes(name)) { $('group-error').textContent = '分组名称已存在'; return; }
+  if (state.groups.length >= 100) { $('group-error').textContent = '账号分组最多 100 个'; return; }
+  $('group-name').value = '';
+  saveGroups([...state.groups, name], state.defaultGroup);
+});
+
 function resetSettingsForm() {
+  renderGroupSettings();
   $('heartbeat-interval').value = state.settings.heartbeatIntervalSeconds;
+  $('login-concurrency').value = state.settings.loginConcurrency ?? 5;
+  $('registration-concurrency').value = state.settings.registrationConcurrency ?? 1;
   $('developer-mode').checked = state.settings.developerMode;
   $('settings-error').textContent = '';
   settingsDirty = false;
@@ -89,6 +157,8 @@ $('settings-form').addEventListener('submit', async (event) => {
     const settings = await api('/settings', {
       heartbeatIntervalSeconds: Number($('heartbeat-interval').value),
       developerMode: $('developer-mode').checked,
+      loginConcurrency: Number($('login-concurrency').value),
+      registrationConcurrency: Number($('registration-concurrency').value),
     });
     settingsDirty = false;
     applySettings(settings);

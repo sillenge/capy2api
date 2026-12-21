@@ -6,21 +6,32 @@
         <label>导入模式<select id="import-mode"><option value="signin">登录已有 Capy 账号</option><option value="signup">注册并登录 Capy 账号</option></select></label>
         <label class="demo-choice"><input id="import-default" type="checkbox">设为默认导入模式</label>
       </fieldset>
-      <p id="import-signin-help" class="muted">每行一个账号，最多 100 个。支持邮箱与授权码两列，或 Outlook 四列。列之间用四个短横线或 Tab 分隔，也可粘贴 JSON 数组。</p>
-      <p id="import-signup-help" class="muted" hidden>每行一个邮箱，最多 100 个。两列、Outlook 四列或 JSON 数组只取邮箱地址。点击「立即导入」先在本机整理名单，不会提交注册。</p>
+      <label id="import-concurrency-label">并发线程数<select id="import-concurrency" aria-describedby="import-concurrency-hint"></select></label>
+      <p id="import-concurrency-hint" class="muted">同时运行的邮箱登录或注册线程，最多 16 个。确认后立即生效；窗口模式注册会把浏览器窗口按线程数分块排列到桌面。</p>
+      <label id="import-group-label">账号分组<select id="import-group" aria-describedby="import-group-hint"></select></label>
+      <p id="import-group-hint" class="muted">导入的账号会全部加入所选分组，之后可在账号列表中批量移动。</p>
+      <p id="import-signin-help" class="muted">每行一个账号，最多 100 个。两列格式为邮箱和邮箱授权码（验证码登录）；Outlook 四列格式为邮箱、Capy 账号密码、Client ID、Refresh Token，直接使用密码登录，令牌用于自动接收二次验证码。列之间用四个短横线或 Tab 分隔，也可粘贴 JSON 数组。</p>
+      <p id="import-signup-help" class="muted" hidden>每行一个邮箱，最多 100 个，也支持 Outlook 四列（邮箱、邮箱密码、Client ID、Refresh Token）。第二列邮箱密码默认用作该邮箱的 Capy 注册密码；第四列的 Client ID 和 Refresh Token 会同时保存到「邮箱管理」，注册等待验证码时按 1、5、10、20、40、60 秒的间隔反复查收，直到取到验证码或任务退出。</p>
       <label id="import-directory-label" hidden>从邮箱管理追加地址<select id="import-directory"></select></label>
-      <label id="import-source-label">账号数据<textarea id="import-source" rows="6" required spellcheck="false" autocomplete="off" placeholder="friend@qq.com----邮箱授权码&#10;friend@icloud.com----Apple App 专用密码&#10;friend@outlook.com----邮箱密码----Client ID----Refresh Token"></textarea></label>
+      <label id="import-source-label">账号数据<textarea id="import-source" rows="6" required spellcheck="false" autocomplete="off" placeholder="friend@qq.com----邮箱授权码&#10;friend@icloud.com----Apple App 专用密码&#10;friend@outlook.com----Capy账号密码----Client ID----Refresh Token"></textarea></label>
       <fieldset id="import-signin" class="entry-fields">
         <details><summary>共用收信配置</summary><div id="import-mailbox-fields"></div></details>
       </fieldset>
       <fieldset id="import-signup" class="entry-fields" hidden disabled>
         <div id="import-password-options">
-          <label>默认 Capy 注册密码（可选）<input id="import-password" type="password" autocomplete="new-password" maxlength="256" placeholder="留空为每个账号生成独立的 16 位密码"></label>
-          <p class="muted">留空时一次生成整批密码，弹窗显示并下载明文 TXT 文件。填写后本批共用该密码，不导出文件。请勿使用邮箱密码。</p>
+          <label>默认 Capy 注册密码（可选）<input id="import-password" type="password" autocomplete="new-password" maxlength="256" placeholder="留空时优先使用每行第二列的邮箱密码"></label>
+          <p class="muted">留空时优先使用每行第二列的邮箱密码作为 Capy 注册密码；没有邮箱密码的地址会生成独立的 16 位随机密码，随机密码在弹窗显示并下载明文 TXT 文件。填写后本批共用该密码，覆盖邮箱密码且不导出文件。</p>
+        </div>
+        <div id="import-register-mode-options" hidden>
+          <label>注册方式<select id="import-register-mode">
+            <option value="cli">命令行模式</option>
+            <option value="window" id="import-register-window">可视化窗口</option>
+          </select></label>
+          <p id="import-register-mode-hint" class="muted"></p>
         </div>
         <div id="import-preview" hidden>
           <label>选择待注册邮箱<select id="import-emails" size="5"></select></label>
-          <p class="muted">只提交选中的邮箱，下一步输入邮箱验证码。</p>
+          <p class="muted">整批邮箱会加入注册队列，由注册池并发执行。</p>
           <span class="muted" id="import-summary" role="status"></span>
           <button id="import-passwords-view" type="button" class="text-button" hidden>查看 / 下载剩余密码</button>
         </div>
@@ -39,6 +50,6 @@
   <div class="dialog-heading"><h2 id="import-passwords-title">本批 Capy 注册密码</h2><button class="close-button" type="button" data-close="import-passwords-dialog" aria-label="关闭">×</button></div>
   <p id="import-passwords-status" role="status"></p>
   <label>邮箱与注册密码<textarea id="import-passwords-text" readonly rows="8" wrap="off" autocomplete="off" spellcheck="false"></textarea></label>
-  <p class="muted">仅生成密码，尚未注册。文件为明文，请妥善保管。若返回修改默认密码，已下载的文件不会更新。</p>
+  <p class="muted">仅列出随机生成的密码，使用邮箱密码的地址不在列表中；尚未注册。文件为明文，请妥善保管。若返回修改默认密码，已下载的文件不会更新。</p>
   <div class="dialog-footer"><button type="button" class="secondary" data-close="import-passwords-dialog">返回列表</button><a id="import-passwords-download" class="primary" download>下载 TXT</a></div>
 </dialog>

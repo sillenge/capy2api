@@ -17,6 +17,7 @@ import { renderJobs } from './js/jobs.js';
 $('api-base').textContent = apiBase;
 
 $('account-status-filter').addEventListener('change', () => { state.accountFilter = $('account-status-filter').value; render(); });
+$('account-group-filter').addEventListener('change', () => { state.accountGroup = $('account-group-filter').value; render(); });
 $('add-button').addEventListener('click', () => state.tab === 'accounts' ? openAccount() : state.tab === 'keys' ? openKey() : openProxy());
 for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => $(button.dataset.close).close());
 $('copy-base').addEventListener('click', async () => {

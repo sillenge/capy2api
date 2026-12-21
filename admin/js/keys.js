@@ -12,7 +12,7 @@ export function renderKeys() {
     const row = $('keys-body').insertRow();
     addBatchCheckbox(row, 'keys', key);
     rowText(row.insertCell(), key.name || key.id, `${key.prefix || 'sk-capy-'}…`);
-    row.insertCell().textContent = key.accountId ? state.accounts.find((a) => a.id === key.accountId)?.name || key.accountId : `共享号池 · ${key.group}`;
+    row.insertCell().textContent = key.accountId ? `${state.accounts.find((a) => a.id === key.accountId)?.name || key.accountId} · ${key.group}` : `共享号池 · ${key.group}`;
     status(row.insertCell(), key.enabled ? '已启用' : '已停用', key.enabled ? '' : 'off');
     const limits = row.insertCell();
     const limitButton = document.createElement('button');
@@ -64,13 +64,23 @@ export function openKey(accountId) {
     option.textContent = `${account.name}${account.enabled ? '' : '（已停用）'}`;
     $('key-account').append(option);
   }
-  const group = document.createElement('option');
-  group.value = '';
-  group.textContent = '共享号池（default 分组）';
-  $('key-account').append(group);
+  const shared = document.createElement('option');
+  shared.value = '';
+  shared.textContent = '共享号池（按分组）';
+  $('key-account').append(shared);
+  const groupPicker = $('key-group');
+  groupPicker.replaceChildren(...state.groups.map((name) => new Option(name, name)));
+  groupPicker.value = state.defaultGroup;
+  const syncGroupPicker = () => {
+    const account = state.accounts.find((item) => item.id === $('key-account').value);
+    $('key-group').disabled = Boolean(account);
+    groupPicker.value = account?.group || state.defaultGroup;
+  };
+  $('key-account').onchange = syncGroupPicker;
   // 空值代表选择共享组，选择框仍须能提交。
   $('key-account').required = false;
   $('key-account').value = accountId || '';
+  syncGroupPicker();
   $('key-dialog').showModal();
 }
 
@@ -97,6 +107,7 @@ $('key-form').addEventListener('submit', async (event) => {
   try {
     const result = await api('/keys', {
       name: $('key-name').value.trim(), accountId: $('key-account').value || null,
+      group: $('key-group').value || null,
       maxConcurrency: Number($('key-concurrency').value), rpm: Number($('key-rpm').value),
     });
     $('key-dialog').close();

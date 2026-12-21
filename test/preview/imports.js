@@ -48,6 +48,10 @@ export async function testPreview(writes) {
   check(!el('import-demo') && !el('import-fields').hidden && !el('import-mode').matches(':disabled'), '批量导入直接显示可用表单');
   check(el('import-mode').value === 'signin', '默认登录');
   change('import-mode', 'signup');
+  check(!el('import-register-mode-options').hidden && el('import-register-mode').value === 'cli' &&
+    !el('import-register-window').disabled && el('import-register-mode-hint').textContent.includes('命令行模式'),
+    '注册模式默认命令行并允许切换到可视化窗口');
+  change('import-register-mode', 'window');
   const prefer = el('import-default');
   prefer.click();
   check(localStorage.getItem('capy-admin-import-mode') === 'signup', '保存本浏览器的默认导入模式');
@@ -67,7 +71,7 @@ export async function testPreview(writes) {
   source.value = 'a@example.test\n'.repeat(101);
   submit();
   check(el('import-error').textContent.includes('100'), '限制导入数量');
-  source.value = 'a@outlook.com----private----client----token\nD*continued\nA@outlook.com\nb@example.test\tsecret\nexisting@example.test';
+  source.value = 'a@outlook.com--------client----token\nD*continued\nA@outlook.com\nb@example.test\nexisting@example.test';
   submit();
   const list = el('import-emails');
   check(!source.value && list.length === 2 && list.value === 'a@outlook.com', '解析后清除原文、合并续行、去重并跳过已有账号');
@@ -91,27 +95,17 @@ export async function testPreview(writes) {
   submit();
   submit();
   await tick();
-  check(writes.length === 1 && writes[0].url === '/admin/api/account-login', '无需再次确认，重复点击不会重复提交');
+  check(writes.length === 1 && writes[0].url === '/admin/api/account-import-signup', '批量提交全部待注册账号，重复点击不会重复提交');
   const body = writes[0].body;
-  check(!body.name && body.email === 'b@example.test' && body.signupPassword === b && !body.mailbox, '只提交所选邮箱与生成的密码');
-  check(el('account-dialog').open && el('account-fields').hidden && !el('code-label').hidden, '直接进入邮箱验证，无预填表单');
-  check(list.length === 1 && list.value === 'a@outlook.com', '保留未提交邮箱');
-  const verified = closed('account-dialog');
-  el('login-code').value = '123456';
-  el('account-submit').click();
-  await verified;
-  check(writes.length === 2 && writes[1].url.endsWith('/jobs/test/code'), '保留必要的验证码验证，不自动开始下一条');
-  el('import-passwords-view').click();
-  check(output.value === `a@outlook.com\t${a}` && downloads === 2, '重新查看只显示剩余密码，不重复下载');
-  await close(popup.id);
-  const last = Promise.all([closed('account-dialog'), closed('import-dialog')]);
-  submit();
-  await last;
-  check(!list.length && !el('import-dialog').open && writes.length === 3, '最后一条提交后关闭预览');
-  check(writes[2].body.email === 'a@outlook.com' && writes[2].body.signupPassword === a && !writes[2].body.mailbox, '四列不复用邮箱密码');
+  check(body.mode === 'window' && body.accounts.length === 2 &&
+    body.accounts[0].email === 'a@outlook.com' && body.accounts[0].signupPassword === a &&
+    body.accounts[1].email === 'b@example.test' && body.accounts[1].signupPassword === b &&
+    !('mailbox' in body) && !('name' in body), '整批账号和各自密码进入注册队列，不携带邮箱密码');
+  check(!el('import-dialog').open, '加入注册队列后关闭批量导入窗口');
   el('import-button').click();
   check(el('import-back').hidden && !el('import-cancel').hidden, '重新打开后恢复第一步按钮');
   check(el('import-mode').value === 'signup' && prefer.checked && !el('import-mode-options').hidden, '下次打开时使用已保存的注册模式');
+  check(el('import-register-mode').value === 'cli', '重新打开后注册方式恢复默认命令行');
   source.value = JSON.stringify([{ email: 'json@example.test', mailbox: { password: 'private' } }]);
   el('import-password').value = '  example only  ';
   el('import-password').dispatchEvent(new Event('input'));
@@ -120,7 +114,10 @@ export async function testPreview(writes) {
   check(!popup.open && downloads === 2 && el('import-passwords-view').hidden, '自定义密码不明文导出');
   submit();
   await tick();
-  check(writes.length === 4 && writes[3].body.signupPassword === '  example only  ', '保留自定义密码首尾空格');
+  check(writes.length === 2 && writes[1].url === '/admin/api/account-import-signup' &&
+    writes[1].body.mode === 'cli' && writes[1].body.accounts.length === 1 &&
+    writes[1].body.accounts[0].email === 'json@example.test' &&
+    writes[1].body.accounts[0].signupPassword === '  example only  ', '保留自定义密码首尾空格并提交默认注册模式');
   check(list.length === 1 && !el('import-back').disabled && el('import-error').textContent === '模拟提交错误', '提交失败保留名单并允许返回');
   el('import-back').click();
   change('import-mode', 'signin');
@@ -131,8 +128,77 @@ export async function testPreview(writes) {
   prefer.click();
   check(localStorage.getItem('capy-admin-import-mode') === null, '取消勾选清除偏好');
   source.value = 'login@example.test----fixture';
+  el('import-concurrency').value = '2';
   const imported = closed('import-dialog');
   submit();
   await imported;
-  check(writes[4].url === '/admin/api/account-import' && writes[4].body.source === 'login@example.test----fixture' && !writes[4].body.signupPassword, '原批量登录保持独立');
+  check(writes.length === 3 && writes[2].url === '/admin/api/account-import' && writes[2].body.source === 'login@example.test----fixture' && !writes[2].body.signupPassword && writes[2].body.concurrency === 2 && writes[2].body.group === 'default', '原批量登录保持独立且携带并发线程数与分组');
+  const relogin = [...el('accounts-body').querySelectorAll('button')].find(button => button.textContent === '重新登录');
+  relogin.click();
+  await tick();
+  check(el('account-dialog').open && el('account-intent').value === 'signin' &&
+    !el('login-password').required && el('login-password').placeholder.includes('已保存旧密码') &&
+    el('login-password-hint').textContent.includes('留空将使用旧密码登录'),
+    '重新登录有保存密码时允许留空并使用旧密码');
+  el('account-submit').click();
+  await tick();
+  await tick();
+  const reloginBody = writes.at(-1).body;
+  check(writes.at(-1).url === '/admin/api/account-login' && reloginBody.accountId === 'existing' &&
+    reloginBody.useSavedPassword === true && !('password' in reloginBody),
+    '重新登录只提交使用旧密码标记，不回传密码');
+  check(!el('account-dialog').open, '旧密码登录完成后关闭窗口');
+  el('import-button').click();
+  check(el('import-mode').value === 'signin', '重新打开默认登录模式');
+  change('import-mode', 'signup');
+  const client = '00000000-abcd-0000-abcd-111111111111';
+  source.value = `reuse@outlook.com--------${client}----token-value`;
+  submit();
+  await close(popup.id);
+  const beforeReuse = writes.length;
+  submit();
+  await tick();
+  const reuse = writes[beforeReuse].body;
+  check(writes[beforeReuse].url === '/admin/api/account-import-signup' && reuse.accounts.length === 1 &&
+    reuse.accounts[0].email === 'reuse@outlook.com' &&
+    reuse.accounts[0].mailbox.provider === 'outlook' &&
+    reuse.accounts[0].mailbox.clientId === client &&
+    reuse.accounts[0].mailbox.refreshToken === 'token-value',
+    '批量注册把 Outlook 四列邮箱信息一并提交，供邮箱管理复用');
+  el('import-button').click();
+  change('import-mode', 'signup');
+  const beforeMailboxPassword = writes.length;
+  const beforeDownloads = downloads;
+  el('import-concurrency').value = '4';
+  source.value = 'mailpw@example.test----mailbox-pass\noutlook-pw@outlook.com----outlook-mailbox-pass----' +
+    '00000000-abcd-0000-abcd-111111111111----token-x';
+  submit();
+  check(!popup.open && downloads === beforeDownloads, '使用邮箱密码时不再生成或导出随机密码');
+  check(el('import-summary').textContent.includes('2 个使用邮箱密码'), '预览显示邮箱密码数量');
+  submit();
+  await tick();
+  const pwBody = writes[beforeMailboxPassword].body;
+  check(writes[beforeMailboxPassword].url === '/admin/api/account-import-signup' &&
+    pwBody.accounts.find(item => item.email === 'mailpw@example.test').signupPassword === 'mailbox-pass' &&
+    pwBody.accounts.find(item => item.email === 'outlook-pw@outlook.com').signupPassword === 'outlook-mailbox-pass',
+    '默认注册密码取每行邮箱密码');
+  check(writes[beforeMailboxPassword].body.concurrency === 4, '批量注册携带并发线程数');
+  el('import-button').click();
+  change('import-mode', 'signup');
+  el('import-password').value = 'explicit-default';
+  source.value = 'override@example.test----mailbox-pass';
+  submit();
+  submit();
+  await tick();
+  check(writes.at(-1).body.accounts[0].signupPassword === 'explicit-default', '显式填写的默认密码优先于邮箱密码');
+  document.querySelector('[data-tab="accounts"]').click();
+  await tick();
+  check([...el('account-group-filter').options].some(option => option.value === 'vip'), '账号分组筛选包含已配置分组');
+  el('accounts-select-group').click();
+  el('accounts-move-group').value = 'vip';
+  el('accounts-move').click();
+  await tick();
+  await tick();
+  check(writes.at(-1).url === '/admin/api/accounts/move' && writes.at(-1).body.group === 'vip' &&
+    writes.at(-1).body.ids.length === 1, '分组内账号可一键全选并批量移动');
 }

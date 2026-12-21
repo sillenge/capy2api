@@ -21,7 +21,9 @@ export function renderMailScan(element, scan) {
 
 export function jobKind(job) {
   if (job.method === 'browser-test') return `${job.browserSignup ? '官网注册测试' : '本地分步演示'} · ${browserModeLabel(job)}`;
-  return job.signup ? '注册新账号' : job.method === 'cookie' ? '导入会话' : '登录已有账号';
+  const kind = job.signup ? '注册新账号' : job.method === 'cookie' ? '导入会话' : '登录已有账号';
+  if (job.signup && (job.mode === 'cli' || job.mode === 'window')) return `${kind} · ${browserModeLabel(job)}`;
+  return kind;
 }
 
 export function jobDetail(job) {

@@ -43,6 +43,7 @@ func (a *admin) overview(w http.ResponseWriter) error {
 		return err
 	}
 	accounts := make([]map[string]any, 0, len(p.Accounts))
+	accountLogs := a.jobs.accountLogs()
 	for _, account := range p.Accounts {
 		var auth struct{ Email string }
 		_ = readState(a.db, account.ID, authDoc, &auth)
@@ -51,7 +52,11 @@ func (a *admin) overview(w http.ResponseWriter) error {
 			email = account.Email
 		}
 		mailboxSaved, _ := stateExists(a.db, account.ID, mailboxDoc)
-		row := map[string]any{"id": account.ID, "name": valueOr(account.Name, account.ID), "email": email, "enabled": account.Enabled, "groups": account.Groups, "maxConcurrency": account.MaxConcurrency, "mailboxSaved": mailboxSaved, "ready": false, "active": 0, "cooldownUntil": 0, "error": account.LoginError, "loginStatus": account.LoginStatus, "loginError": account.LoginError, "heartbeat": "pending", "heartbeatCheckedAt": nil}
+		savedPassword, _ := a.db.accountPassword(a.db, account.ID)
+		row := map[string]any{"id": account.ID, "name": valueOr(account.Name, account.ID), "email": email, "enabled": account.Enabled, "groups": account.Groups, "group": account.Groups[0], "maxConcurrency": account.MaxConcurrency, "mailboxSaved": mailboxSaved, "passwordSaved": savedPassword != "", "ready": false, "active": 0, "cooldownUntil": 0, "error": account.LoginError, "loginStatus": account.LoginStatus, "loginError": account.LoginError, "heartbeat": "pending", "heartbeatCheckedAt": nil}
+		if log, ok := accountLogs[account.ID]; ok {
+			row["jobId"], row["lastLog"], row["jobState"] = log["jobId"], log["lastLog"], log["jobState"]
+		}
 		placeholder, err := signupPlaceholder(a.db, account)
 		if err != nil {
 			return err
@@ -108,7 +113,8 @@ func (a *admin) overview(w http.ResponseWriter) error {
 	server.JSON(w, 200, map[string]any{
 		"accounts": accounts, "keys": keys, "proxies": proxies,
 		"health": map[string]any{"accounts": accountHealth, "proxies": proxyHealth},
-		"jobs":   a.jobs.views(), "browserTest": browserEnabled, "browserWindow": browserEnabled && register.HasDisplay(),
+		"groups": p.AccountGroups, "defaultGroup": p.DefaultGroup,
+		"jobs": a.jobs.views(), "pools": a.jobs.poolOverview(), "browserTest": browserEnabled, "browserWindow": browserEnabled && register.HasDisplay(),
 		"settings": p.adminSettings(),
 	})
 	return nil
@@ -134,7 +140,7 @@ func (l keyLimits) validate(defaults bool) (int, int, error) {
 }
 func (a *admin) createKey(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Name, AccountID string
+		Name, AccountID, Group string
 		keyLimits
 	}
 	if err := readInput(w, r, inputLimit, &in); err != nil {
@@ -148,15 +154,26 @@ func (a *admin) createKey(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	k := Key{ID: "k-" + randomHex(8), Name: name, AccountID: in.AccountID, Group: "default", Enabled: true, MaxConcurrency: concurrency, RPM: rpm, CreatedAt: dateStamp()}
+	k := Key{ID: "k-" + randomHex(8), Name: name, AccountID: in.AccountID, Group: in.Group, Enabled: true, MaxConcurrency: concurrency, RPM: rpm, CreatedAt: dateStamp()}
 	var secret string
 	err = a.engine.Store.editTx(func(p *Pool, tx *sql.Tx) error {
 		if k.AccountID != "" {
-			if _, err := accountRecord(p, k.AccountID); err != nil {
+			account, err := accountRecord(p, k.AccountID)
+			if err != nil {
 				return err
 			}
-		} else if len(p.Accounts) == 0 {
-			return reject(400, "请先添加账号")
+			// A bound key always stays inside its account's group.
+			k.Group = account.Groups[0]
+		} else {
+			if len(p.Accounts) == 0 {
+				return reject(400, "请先添加账号")
+			}
+			if k.Group == "" {
+				k.Group = p.DefaultGroup
+			}
+			if !p.hasGroup(k.Group) {
+				return reject(400, "请选择有效的账号分组")
+			}
 		}
 		var err error
 		secret, err = createKeySecret(tx, p, &k)

@@ -168,7 +168,7 @@ func RunLogin(ctx context.Context) error {
 		if first.m.SignupPassword != "" {
 			err = f.emailSignup(email, first.m.SignupPassword, mailbox)
 		} else if first.m.Password != "" {
-			err = f.passwordLogin(email, first.m.Password)
+			err = f.passwordLogin(email, first.m.Password, mailbox)
 		} else {
 			err = f.emailLogin(email, mailbox)
 		}

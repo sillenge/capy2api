@@ -147,3 +147,21 @@ func TestOutlookAndHotmailReadQRWithOAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestVerificationPollDelaySchedule(t *testing.T) {
+	want := []time.Duration{
+		time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second,
+		60 * time.Second, 60 * time.Second, 60 * time.Second,
+	}
+	for attempt, expected := range want {
+		if got := verificationPollDelay(attempt); got != expected {
+			t.Fatalf("attempt %d: delay = %s, want %s", attempt, got, expected)
+		}
+	}
+	if got := verificationPollDelay(-1); got != time.Second {
+		t.Fatalf("negative attempt = %s", got)
+	}
+	if got := verificationPollDelay(500); got != 60*time.Second {
+		t.Fatalf("far attempt = %s", got)
+	}
+}

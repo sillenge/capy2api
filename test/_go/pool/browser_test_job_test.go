@@ -11,7 +11,7 @@ import (
 func TestQueuedBrowserTestIsolation(t *testing.T) {
 	// No store or account lock: a queued test must be cancellable without either.
 	q := newLoginQueue(context.Background(), &runtime{browser: &register.Config{}})
-	q.active = loginParallelism
+	q.registrationActive, q.loginActive = maxPoolConcurrency, maxPoolConcurrency
 	defer q.close()
 	job, err := q.enqueueBrowserTest(browserTestInput{Target: "preview"}, nil)
 	if err != nil {
@@ -36,7 +36,8 @@ func TestQueuedBrowserTestIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.State != "cancelled" || d.SimulationStatus != "cancelled" || d.CleanupStatus != "not_created" || q.active != loginParallelism {
+	if d.State != "cancelled" || d.SimulationStatus != "cancelled" || d.CleanupStatus != "not_created" ||
+		q.registrationActive != maxPoolConcurrency || q.loginActive != maxPoolConcurrency {
 		t.Fatalf("unexpected result: %+v", d)
 	}
 	q.sweep(time.Now().Add(2 * loginTTL))
@@ -57,7 +58,7 @@ func TestBrowserModeValidation(t *testing.T) {
 	t.Setenv("DISPLAY", "")
 	t.Setenv("WAYLAND_DISPLAY", "")
 	q := newLoginQueue(context.Background(), &runtime{browser: &register.Config{}})
-	q.active = loginParallelism
+	q.registrationActive, q.loginActive = maxPoolConcurrency, maxPoolConcurrency
 	defer q.close()
 	for _, mode := range []string{"window", "unsupported"} {
 		if _, err := q.enqueueBrowserTest(browserTestInput{Target: "preview", Mode: mode}, nil); err == nil {
@@ -73,7 +74,7 @@ func TestBrowserModeValidation(t *testing.T) {
 
 func TestRemovedBrowserTargetRejected(t *testing.T) {
 	q := newLoginQueue(context.Background(), &runtime{browser: &register.Config{}})
-	q.active = loginParallelism
+	q.registrationActive, q.loginActive = maxPoolConcurrency, maxPoolConcurrency
 	defer q.close()
 	for _, input := range []browserTestInput{
 		{}, {Target: "capy"}, {Email: "demo@example.test"}, {Email: "demo@example.test", Target: "preview"},
@@ -86,7 +87,7 @@ func TestRemovedBrowserTargetRejected(t *testing.T) {
 
 func TestBrowserMailboxCodeAutoFillsWithoutManualReply(t *testing.T) {
 	q := newLoginQueue(context.Background(), &runtime{browser: &register.Config{}})
-	q.active = loginParallelism
+	q.registrationActive, q.loginActive = maxPoolConcurrency, maxPoolConcurrency
 	defer q.close()
 	mailCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()

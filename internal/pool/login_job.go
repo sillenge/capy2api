@@ -10,13 +10,15 @@ import (
 )
 
 type loginInput struct {
-	AccountID, Email, Name string
-	Cookie                 *string
-	SignupPassword         *string `json:"signupPassword"`
-	Password               *string `json:"password"`
-	UseSavedMailbox        bool
-	Mailbox                map[string]json.RawMessage
-	normalizedMailbox      *mailboxConfig
+	AccountID, Email, Name, Group string
+	Mode                          string
+	Cookie                        *string
+	SignupPassword                *string `json:"signupPassword"`
+	Password                      *string `json:"password"`
+	UseSavedMailbox               bool
+	UseSavedPassword              bool
+	Mailbox                       map[string]json.RawMessage
+	normalizedMailbox             *mailboxConfig
 }
 
 type loginPrompt struct {
@@ -43,6 +45,7 @@ type jobView struct {
 	Method           string            `json:"method"`
 	Signup           bool              `json:"signup,omitempty"`
 	State            string            `json:"state"`
+	Pool             string            `json:"pool,omitempty"`
 	Prompt           *loginPrompt      `json:"prompt"`
 	Message          string            `json:"message"`
 	Progress         loginProgressStep `json:"progress"`
@@ -65,9 +68,41 @@ type loginJob struct {
 	usesSavedMailbox bool
 	lock             *os.File
 	expires          time.Time
+	pool             string
+	slot             int
+	slotHeld         bool
+	windowTotal      int
+	phase            string
+	started          bool
+	browserRoot      string
 	cancel           context.CancelFunc
 	cancelled        bool
 	qr               []byte
 	input            *json.Encoder
 	done             chan struct{}
+}
+
+func browserSignupJob(j *loginJob) bool {
+	return j.view.Signup && (j.view.Mode == register.ModeCLI || j.view.Mode == register.ModeWindow)
+}
+
+func jobPool(j *loginJob) string {
+	if j.pool != "" {
+		return j.pool
+	}
+	if j.phase == "waiting_login" {
+		return "login"
+	}
+	if j.view.Signup {
+		return "registration"
+	}
+	return "login"
+}
+
+func browserJob(j *loginJob) bool {
+	return j.view.Method == browserTestMethod || browserSignupJob(j)
+}
+
+func browserSignupInput(in loginInput) bool {
+	return in.SignupPassword != nil && (in.Mode == register.ModeCLI || in.Mode == register.ModeWindow)
 }

@@ -2,7 +2,6 @@ package pool
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 )
@@ -86,11 +85,15 @@ func (m *browserTestMailbox) lookup(log func(string)) (string, string) {
 	if m.since.IsZero() {
 		return "", "缺少本次注册的提交时间，未尝试登录"
 	}
-	select {
-	case a.mailboxTestSlots <- struct{}{}:
-		defer func() { <-a.mailboxTestSlots }()
-	default:
-		return "", "邮箱连接数已达上限，未尝试登录"
+	// Wait for a mailbox slot instead of failing: a registration may poll for
+	// minutes, and the job context ends the wait on cancel.
+	if a.mailboxTestSlots != nil {
+		select {
+		case a.mailboxTestSlots <- struct{}{}:
+			defer func() { <-a.mailboxTestSlots }()
+		case <-m.ctx.Done():
+			return "", "邮箱检查已取消"
+		}
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	defer cancel()
@@ -153,12 +156,11 @@ func (m *browserTestMailbox) lookup(log func(string)) (string, string) {
 				scan.Seen, scan.WrongRecipient, scan.Stale, scan.TooLarge, scan.NotVerification, scan.NoCode, scan.ReadErrors))
 		}
 	}
-	result, err := reader.waitVerification(cfg.User, true)
-	if errors.Is(err, errMailboxWaitTimeout) {
-		return "", "邮箱等待超时，未找到符合本次注册的六位验证码"
-	}
+	result, err := reader.WaitVerificationPolling(cfg.User, func(attempt int, delay time.Duration, scan mailboxScan) {
+		log(fmt.Sprintf("第 %d 次查收未发现验证码，%s 后重新访问邮箱（已检查 %d 封新邮件）", attempt, delay, scan.Seen))
+	})
 	if err != nil {
-		// waitVerification only returns fixed diagnostics or context errors.
+		// Polling returns only fixed diagnostics or context errors.
 		return "", err.Error()
 	}
 	return result.Code, "已识别最新六位验证码"

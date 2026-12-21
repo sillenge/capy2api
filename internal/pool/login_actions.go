@@ -49,16 +49,20 @@ func (q *loginQueue) submitCode(id, code string) (jobView, error) {
 	if err != nil {
 		return jobView{}, err
 	}
-	if j.view.BrowserSignup && j.view.State == "code" && j.browserReply != nil && !j.cancelled {
+	if j.browserReply != nil && j.view.State == "code" && !j.cancelled {
 		if !sixDigits.MatchString(code) {
 			return jobView{}, reject(400, "请输入六位数字验证码")
 		}
 		send := j.browserReply
 		j.browserReply = nil
 		j.stopBrowserMailbox()
-		j.view.State, j.view.Prompt, j.view.Message = "working", nil, "已回复浏览器测试"
+		message := "已回复验证码，正在填入浏览器"
+		if !j.view.Signup {
+			message = "已回复浏览器测试"
+		}
+		j.view.State, j.view.Prompt, j.view.Message = "working", nil, message
 		if err := send(code); err != nil {
-			return jobView{}, reject(409, "浏览器测试已结束")
+			return jobView{}, reject(409, "浏览器任务已结束")
 		}
 		return j.view, nil
 	}

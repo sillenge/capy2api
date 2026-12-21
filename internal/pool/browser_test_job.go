@@ -190,8 +190,11 @@ func (q *loginQueue) runBrowserTest(ctx context.Context, j *loginJob) {
 		q.mu.Unlock()
 	})
 	registered := errors.Is(err, register.ErrSignupRegistered)
+	completed := errors.Is(err, register.ErrSignupCompleted)
 	if registered {
 		q.logBrowser(j, "邮箱已被注册 · 该邮箱已注册，官网提示邮箱地址已被占用，停止注册测试")
+	} else if completed {
+		q.logBrowser(j, "邮箱注册完成 · 已出现工作区引导页面，浏览器退出后由账号登录补全初始设置")
 	} else if cfg.Signup != nil && err == nil && !j.cancelled && q.ctx.Err() == nil {
 		q.logBrowser(j, "邮箱注册完成 · 已填入验证码并完成工作区引导")
 	}
@@ -201,7 +204,7 @@ func (q *loginQueue) runBrowserTest(ctx context.Context, j *loginJob) {
 		q.mu.Unlock()
 		<-mailDone
 	}
-	if err != nil && !registered {
+	if err != nil && !registered && !completed {
 		q.mu.Lock()
 		j.browserReply = nil
 		j.stopBrowserMailbox()
@@ -221,13 +224,18 @@ func (q *loginQueue) runBrowserTest(ctx context.Context, j *loginJob) {
 		detail = "已填入验证码并完成工作区引导，未导入账号"
 		if registered {
 			detail = "该邮箱已完成注册，未重复创建账号"
+		} else if completed {
+			detail = "邮箱注册完成，浏览器退出后由账号登录补全初始设置"
 		}
 	}
 	switch {
 	case j.cancelled || q.ctx.Err() != nil:
 		state, detail = "cancelled", "浏览器测试已取消"
-	case err != nil && !registered:
+	case err != nil && !registered && !completed:
 		state, detail = "failed", err.Error()
+	}
+	if completed && j.view.Progress.Status == "running" {
+		j.closeBrowserStep("done", "邮箱注册完成")
 	}
 	if j.view.CleanupStatus == "failed" {
 		detail += "；未确认资源回收"
@@ -286,7 +294,11 @@ func (q *loginQueue) recoverBrowserTest(j *loginJob) {
 	q.logBrowser(j, "回收临时实例")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err := q.runtime.browser.Recover(ctx)
+	cfg := *q.runtime.browser
+	if j.browserRoot != "" {
+		cfg.Root = j.browserRoot
+	}
+	err := cfg.Recover(ctx)
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if err != nil {

@@ -7,7 +7,8 @@ let historyJobId = null;
 let historyPollTimer;
 export function showJobHistory(job) {
   historyJobId = job.id;
-  $('job-history-browser').hidden = job.method !== 'browser-test';
+  const hasBrowserLog = item => item.method === 'browser-test' || Boolean(item.signup && item.mode);
+  $('job-history-browser').hidden = !hasBrowserLog(job);
   $('job-history-browser').open = false;
   $('job-history-log').textContent = '';
   $('browser-test-cancel').hidden = job.method !== 'browser-test' || terminalJobStates.includes(job.state);
@@ -24,7 +25,7 @@ export function showJobHistory(job) {
       $('job-history-status').textContent = jobProgressText(updated);
       renderMailScan($('job-history-mail-scan'), updated.mailScan);
       renderLoginTimeline($('job-history-steps'), updated.history);
-      if (updated.method === 'browser-test') renderBrowserLog($('job-history-log'), updated);
+      if (hasBrowserLog(updated)) renderBrowserLog($('job-history-log'), updated);
       if (!terminalJobStates.includes(updated.state)) historyPollTimer = setTimeout(poll, 1500);
       else { $('browser-test-cancel').hidden = true; refresh(); }
     } catch (error) {

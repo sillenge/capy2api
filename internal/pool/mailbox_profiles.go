@@ -86,62 +86,123 @@ func (a *admin) importMailboxProfiles(w http.ResponseWriter, r *http.Request) er
 			return reject(400, "邮箱地址、类型、Client ID 或 Refresh Token 无效")
 		}
 	}
-	changed := []mailboxProfileView{}
+	var changed []savedMailbox
 	updated := 0
 	err := a.db.write(func(tx *sql.Tx) error {
-		profiles, err := a.db.mailboxProfiles(tx)
-		if err != nil {
-			return err
-		}
-		known := make(map[string]int, len(profiles))
-		for i, p := range profiles {
-			known[strings.ToLower(p.User)] = i
-		}
-		seen := make(map[string]bool)
-		for _, p := range input.Profiles {
-			key := strings.ToLower(p.User)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			i, exists := known[key]
-			if exists {
-				if p.RefreshToken == "" {
-					continue // An address-only import never replaces a saved token.
-				}
-				updated++
-			} else {
-				i = len(profiles)
-				profiles = append(profiles, savedMailbox{})
-			}
-			entry := &profiles[i]
-			entry.mailboxProfile = p.mailboxProfile
-			if p.RefreshToken != "" {
-				if entry.TokenDoc != "" {
-					if _, err := tx.Exec(`DELETE FROM state_documents WHERE scope = '' AND name = ?`, entry.TokenDoc); err != nil {
-						return err
-					}
-				}
-				entry.TokenDoc = "mailbox-token:" + randomHex(16)
-				if err := a.db.putMailbox(tx, "", entry.TokenDoc, p.RefreshToken); err != nil {
-					return err
-				}
-			}
-			changed = append(changed, entry.view())
-		}
-		if len(changed) == 0 {
-			return nil
-		}
-		if len(profiles) > 10000 {
-			return reject(400, "邮箱列表最多保存 10,000 个地址")
-		}
-		return a.db.putMailbox(tx, "", mailboxProfilesDoc, profiles)
+		var err error
+		changed, updated, err = a.db.mergeMailboxProfiles(tx, input.Profiles)
+		return err
 	})
 	if err != nil {
 		return err
 	}
-	server.JSON(w, http.StatusOK, map[string]any{"profiles": changed, "updated": updated})
+	views := make([]mailboxProfileView, len(changed))
+	for i, p := range changed {
+		views[i] = p.view()
+	}
+	server.JSON(w, http.StatusOK, map[string]any{"profiles": views, "updated": updated})
 	return nil
+}
+
+// mergeMailboxProfiles upserts the supplied profiles. An address-only row never
+// replaces a saved token, and importing a token replaces the previous ciphertext.
+func (db *stateDB) mergeMailboxProfiles(tx *sql.Tx, inputs []mailboxImport) ([]savedMailbox, int, error) {
+	profiles, err := db.mailboxProfiles(tx)
+	if err != nil {
+		return nil, 0, err
+	}
+	known := make(map[string]int, len(profiles))
+	for i, p := range profiles {
+		known[strings.ToLower(p.User)] = i
+	}
+	changed := make([]savedMailbox, 0, len(inputs))
+	updated := 0
+	seen := make(map[string]bool)
+	for _, p := range inputs {
+		key := strings.ToLower(p.User)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		i, exists := known[key]
+		if exists {
+			if p.RefreshToken == "" {
+				continue // An address-only import never replaces a saved token.
+			}
+			updated++
+		} else {
+			i = len(profiles)
+			profiles = append(profiles, savedMailbox{})
+			known[key] = i
+		}
+		entry := &profiles[i]
+		entry.mailboxProfile = p.mailboxProfile
+		if p.RefreshToken != "" {
+			if entry.TokenDoc != "" {
+				if _, err := tx.Exec(`DELETE FROM state_documents WHERE scope = '' AND name = ?`, entry.TokenDoc); err != nil {
+					return nil, 0, err
+				}
+			}
+			entry.TokenDoc = "mailbox-token:" + randomHex(16)
+			if err := db.putMailbox(tx, "", entry.TokenDoc, p.RefreshToken); err != nil {
+				return nil, 0, err
+			}
+		}
+		changed = append(changed, *entry)
+	}
+	if len(changed) == 0 {
+		return nil, 0, nil
+	}
+	if len(profiles) > 10000 {
+		return nil, 0, reject(400, "邮箱列表最多保存 10,000 个地址")
+	}
+	if err := db.putMailbox(tx, "", mailboxProfilesDoc, profiles); err != nil {
+		return nil, 0, err
+	}
+	return changed, updated, nil
+}
+
+// mailboxImportFromConfig reuses an imported account mailbox in the mailbox
+// management tab. Only Outlook OAuth tokens can be read back without the
+// password, so other providers remain address-only entries.
+func mailboxImportFromConfig(email string, cfg *mailboxConfig) (mailboxImport, bool) {
+	if cfg == nil {
+		return mailboxImport{}, false
+	}
+	provider := cfg.Provider
+	if _, ok := imapHosts[provider]; !ok {
+		provider = "auto"
+	}
+	profile := mailboxImport{mailboxProfile: mailboxProfile{User: email, Provider: provider}}
+	if cfg.Auth == "oauth2" && provider == "outlook" && cfg.ClientID != "" && cfg.RefreshToken != "" {
+		profile.ClientID = cfg.ClientID
+		profile.RefreshToken = cfg.RefreshToken
+	}
+	if !profile.valid() {
+		return mailboxImport{}, false
+	}
+	return profile, true
+}
+
+// reuseAccountMailboxes saves imported account mailboxes into the mailbox
+// management list so later code fetches can find them by address.
+func (a *admin) reuseAccountMailboxes(inputs []loginInput) error {
+	profiles := make([]mailboxImport, 0, len(inputs))
+	for _, in := range inputs {
+		if in.normalizedMailbox == nil {
+			continue
+		}
+		if profile, ok := mailboxImportFromConfig(in.Email, in.normalizedMailbox); ok {
+			profiles = append(profiles, profile)
+		}
+	}
+	if len(profiles) == 0 {
+		return nil
+	}
+	return a.db.write(func(tx *sql.Tx) error {
+		_, _, err := a.db.mergeMailboxProfiles(tx, profiles)
+		return err
+	})
 }
 
 func (a *admin) removeMailboxProfiles(w http.ResponseWriter, r *http.Request) error {

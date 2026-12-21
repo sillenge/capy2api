@@ -10,6 +10,20 @@
       </div>
       <div class="setting-row">
         <div>
+          <label for="login-concurrency">登录池并发数</label>
+          <p id="login-concurrency-help" class="muted">同时执行的密码登录、邮箱验证码登录和 cookie 导入任务数量，最多 16。等待中的账号不计入运行数。</p>
+        </div>
+        <input id="login-concurrency" type="number" min="1" max="16" step="1" value="5" required aria-describedby="login-concurrency-help">
+      </div>
+      <div class="setting-row">
+        <div>
+          <label for="registration-concurrency">注册池并发数（每台机器）</label>
+          <p id="registration-concurrency-help" class="muted">每台机器同时运行的浏览器注册任务数量，最多 16。每个注册任务独立使用注册测试流程和临时浏览器目录；窗口模式下每个线程分配一块桌面区域。</p>
+        </div>
+        <input id="registration-concurrency" type="number" min="1" max="16" step="1" value="1" required aria-describedby="registration-concurrency-help">
+      </div>
+      <div class="setting-row">
+        <div>
           <label for="developer-mode">开发者模式</label>
           <p id="developer-help" class="muted">在侧栏显示「注册测试」，在「邮箱管理」内显示「接码测试」。运行注册测试还需在服务端配置 Ant Browser。</p>
         </div>
@@ -22,4 +36,14 @@
       <button id="settings-submit" type="submit" class="primary">保存设置</button>
     </div>
   </form>
+  <section class="table-card group-settings" id="group-settings" aria-labelledby="group-settings-title">
+    <h2 id="group-settings-title">账号分组</h2>
+    <p class="muted">每个账号必须属于一个分组。删除分组时，其中的账号和密钥会移动到默认分组；密钥只能使用自身分组内的账号。</p>
+    <ul id="group-list" class="group-list"></ul>
+    <div class="form-row">
+      <label>新分组名称<input id="group-name" maxlength="48" placeholder="例如 vip" autocomplete="off"></label>
+      <button type="button" id="group-add" class="secondary">添加分组</button>
+    </div>
+    <p id="group-error" class="error" role="alert"></p>
+  </section>
 </section>

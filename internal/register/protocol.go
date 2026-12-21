@@ -24,6 +24,9 @@ type Config struct {
 	Server  string  `json:"server"`
 	Chrome  string  `json:"chrome"`
 	Root    string  `json:"root"`
+	// WindowSlot/WindowTotal place concurrent window-mode jobs on the desktop.
+	WindowSlot  int `json:"windowSlot,omitempty"`
+	WindowTotal int `json:"windowTotal,omitempty"`
 }
 
 func (cfg Config) validInput() bool {
@@ -96,6 +99,14 @@ func Run(ctx context.Context, cfg Config, id string, report func(Progress)) (run
 		return errors.New("无法定位浏览器插件")
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
+	var registrationComplete bool
+	// Run after the step-timer defer below, so a timeout or early browser exit
+	// after the onboarding page appears still counts as a completed signup.
+	defer func() {
+		if runErr != nil && registrationComplete && !errors.Is(runErr, ErrSignupRegistered) {
+			runErr = ErrSignupCompleted
+		}
+	}()
 	cmd := command(ctx, exe, "--role=register")
 	if cfg.Mode == ModeWindow {
 		withDisplay(cmd)
@@ -134,6 +145,10 @@ func Run(ctx context.Context, cfg Config, id string, report func(Progress)) (run
 			m, err = decodeFrame(proc.lines.Bytes())
 			if err != nil || m.Task != id {
 				return errors.New("浏览器插件消息或任务标识错误")
+			}
+			if cfg.Signup != nil && m.matches(id, index+1, "signup_complete") {
+				registrationComplete = true
+				continue
 			}
 			if m.Type != "access" {
 				break

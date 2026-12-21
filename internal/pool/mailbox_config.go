@@ -191,8 +191,8 @@ func parseMailboxImport(source string, defaults map[string]json.RawMessage) ([]l
 		return nil, nil, reject(400, "请粘贴最多 100 个账号")
 	}
 	type record struct {
-		Email, Name string
-		Mailbox     map[string]json.RawMessage
+		Email, Name, Password string
+		Mailbox               map[string]json.RawMessage
 	}
 	var rows []record
 	if strings.HasPrefix(strings.TrimSpace(source), "[") {
@@ -210,11 +210,18 @@ func parseMailboxImport(source string, defaults map[string]json.RawMessage) ([]l
 			}
 			columns := strings.Split(line, delimiter)
 			fields := map[string]string{}
+			capyPassword := ""
 			switch len(columns) {
 			case 2:
+				// Two columns keep the mailbox authorization-code login flow.
 				fields["auth"], fields["password"] = "password", columns[1]
 			case 4:
+				// Four columns log in with the second column as the Capy account
+				// password; the OAuth token still feeds mailbox code lookups.
 				fields["provider"], fields["auth"], fields["clientId"], fields["refreshToken"] = "outlook", "oauth2", strings.TrimSpace(columns[2]), strings.TrimSpace(columns[3])
+				if password := columns[1]; strings.TrimSpace(password) != "" {
+					capyPassword = password
+				}
 			default:
 				return nil, nil, reject(400, fmt.Sprintf("第 %d 行需要邮箱和密码，或邮箱、密码、Client ID、Refresh Token", len(rows)+1))
 			}
@@ -222,7 +229,7 @@ func parseMailboxImport(source string, defaults map[string]json.RawMessage) ([]l
 			for key, value := range fields {
 				mail[key], _ = json.Marshal(value)
 			}
-			rows = append(rows, record{Email: columns[0], Mailbox: mail})
+			rows = append(rows, record{Email: columns[0], Password: capyPassword, Mailbox: mail})
 		}
 	}
 	if len(rows) < 1 || len(rows) > 100 {
@@ -253,15 +260,27 @@ func parseMailboxImport(source string, defaults map[string]json.RawMessage) ([]l
 			continue
 		}
 		seen[id] = true
-		cfg, err := normalizeMailbox(mail, email)
-		if err != nil {
-			return nil, nil, invalid(err.Error())
+		var cfg *mailboxConfig
+		if len(mail) > 0 {
+			var err error
+			cfg, err = normalizeMailbox(mail, email)
+			if err != nil {
+				return nil, nil, invalid(err.Error())
+			}
 		}
 		name, err := requestText(valueOr(row.Name, emailName(email)), "账号备注", 80)
 		if err != nil {
 			return nil, nil, invalid(err.Error())
 		}
-		inputs = append(inputs, loginInput{Email: email, Name: name, normalizedMailbox: cfg})
+		input := loginInput{Email: email, Name: name, normalizedMailbox: cfg}
+		if password := row.Password; strings.TrimSpace(password) != "" {
+			value := password
+			input.Password = &value
+		}
+		if input.Password == nil && cfg == nil {
+			return nil, nil, invalid("请填写邮箱收信配置或 Capy 账号密码")
+		}
+		inputs = append(inputs, input)
 	}
 	return inputs, duplicates, nil
 }

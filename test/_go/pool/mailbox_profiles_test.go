@@ -150,3 +150,47 @@ func TestMailboxVaultUpgradeAndIntegrity(t *testing.T) {
 		t.Fatal("silently regenerated missing key")
 	}
 }
+
+func TestAccountImportsReuseMailboxProfiles(t *testing.T) {
+	db := testState(t, t.TempDir())
+	a := &admin{db: db}
+	client := "00000000-abcd-0000-abcd-111111111111"
+	inputs, _, err := parseMailboxImport(
+		"outlook-friend@outlook.com----ignored----"+client+"----fixture-token\nicloud-friend@icloud.com----app-password", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.reuseAccountMailboxes(inputs); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := db.mailboxProfiles(db)
+	if err != nil || len(profiles) != 2 {
+		t.Fatalf("unexpected reused profiles: %d, %v", len(profiles), err)
+	}
+	byUser := map[string]savedMailbox{}
+	for _, p := range profiles {
+		byUser[p.User] = p
+	}
+	if outlook := byUser["outlook-friend@outlook.com"]; outlook.Provider != "outlook" || outlook.TokenDoc == "" {
+		t.Fatalf("Outlook token was not reused: %+v", outlook)
+	}
+	if icloud := byUser["icloud-friend@icloud.com"]; icloud.Provider != "icloud" || icloud.TokenDoc != "" {
+		t.Fatalf("password mailbox should be address-only: %+v", icloud)
+	}
+	cfg, err := db.savedOutlookMailbox("outlook-friend@outlook.com")
+	if err != nil || cfg.RefreshToken != "fixture-token" || cfg.ClientID != client {
+		t.Fatalf("reused token is not readable: %+v, %v", cfg, err)
+	}
+	// Re-importing only the address must keep the saved token.
+	inputs, _, err = parseMailboxImport("outlook-friend@outlook.com----ignored----"+client+"----new-token", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.reuseAccountMailboxes(inputs); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = db.savedOutlookMailbox("outlook-friend@outlook.com")
+	if err != nil || cfg.RefreshToken != "new-token" {
+		t.Fatalf("reused token was not replaced: %+v, %v", cfg, err)
+	}
+}

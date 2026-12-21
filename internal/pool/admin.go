@@ -72,6 +72,7 @@ func newAdmin(ctx context.Context, r *runtime) (*admin, error) {
 		return nil, err
 	}
 	a.jobs = newLoginQueue(ctx, r)
+	a.jobs.admin = a
 	return a, nil
 }
 func dateStamp() string        { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }

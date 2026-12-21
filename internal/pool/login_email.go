@@ -120,8 +120,8 @@ func (f *authFlow) emailLogin(email string, mb *mailboxReader) error {
 	return f.signIn(email, mb, "")
 }
 
-func (f *authFlow) passwordLogin(email, password string) error {
-	return f.signIn(email, nil, password)
+func (f *authFlow) passwordLogin(email, password string, mb *mailboxReader) error {
+	return f.signIn(email, mb, password)
 }
 
 func (f *authFlow) signIn(email string, mb *mailboxReader, password string) error {

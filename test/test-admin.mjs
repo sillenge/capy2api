@@ -307,7 +307,8 @@ try {
     await request('/settings', { heartbeatIntervalSeconds: 60 });
     assert.equal((await request('/overview')).value.settings.developerMode, true);
   });
-  await testBrowser({ test, request, jobUntil, store, gateway, browserTest, browserSignup, base, cookie, csrf, mailbox, password });
+  await testBrowser({ test, request, jobUntil, store, gateway, browserTest, browserSignup, base, cookie, csrf, mailbox, password, mockState,
+    resetEnrollCount: () => { enrollCount = 0; } });
   const { account, secondAccount, key } = await testAccounts({ test, request, jobUntil, completed, store, mockState, jwt, base, cookie, csrf, listen, legacyStaging });
   await testInboxes({ test, request, store, base, cookie, csrf });
   await testSignup({ test, request, jobUntil, completed, store, mockState, mailbox, jwt, base, cookie });

@@ -2,7 +2,11 @@ package pool
 
 import (
 	"encoding/json"
+	"errors"
+	"os"
 	"strings"
+
+	"capy-proxy/internal/register"
 )
 
 // Login jobs are intentionally kept in memory. If the process is restarted
@@ -37,6 +41,27 @@ func (q *loginQueue) prepare(in loginInput, p *Pool) (*loginJob, error) {
 		}
 		account = *row
 	}
+	if in.UseSavedPassword {
+		if account.ID == "" {
+			return nil, reject(400, "请先选择已有账号")
+		}
+		if in.Cookie != nil || in.Password != nil || in.SignupPassword != nil || in.UseSavedMailbox || in.Mailbox != nil {
+			return nil, reject(400, "使用旧密码登录时不能同时使用其他登录方式")
+		}
+		saved, err := q.runtime.engine.Store.db.accountPassword(q.runtime.engine.Store.db, account.ID)
+		if errors.Is(err, os.ErrNotExist) || (err == nil && saved == "") {
+			return nil, reject(400, "此账号没有保存的旧密码，请手动输入密码或使用其他登录方式")
+		}
+		if err != nil {
+			return nil, err
+		}
+		email := storedAccountEmail(q.runtime.engine.Store.db, account)
+		if email == "" {
+			return nil, reject(400, "此账号缺少邮箱信息，请手动输入邮箱和密码")
+		}
+		in.Email = email
+		in.Password = &saved
+	}
 	email := ""
 	if in.Cookie != nil {
 		if _, err := requestText(*in.Cookie, "登录 cookie", 32768); err != nil {
@@ -64,8 +89,26 @@ func (q *loginQueue) prepare(in loginInput, p *Pool) (*loginJob, error) {
 			return nil, reject(400, "重试注册时请保持原账号邮箱")
 		}
 	}
+	if in.Mode == "api" {
+		in.Mode = ""
+	}
+	if in.Mode == register.ModeCLI || in.Mode == register.ModeWindow {
+		if in.SignupPassword == nil {
+			return nil, reject(400, "仅注册新账号可选择注册模式")
+		}
+		if q.runtime.browser == nil {
+			return nil, reject(409, "未启用浏览器注册，请关闭浏览器注册模式，或在配置中启用 browserTest")
+		}
+		if in.Mode == register.ModeWindow && !register.HasDisplay() {
+			return nil, reject(409, "服务未连接图形桌面，请使用命令行模式，或从桌面终端启动服务")
+		}
+	} else if in.Mode != "" {
+		return nil, reject(400, "请选择命令行或窗口注册模式")
+	}
 	if in.Password != nil {
-		if in.Cookie != nil || in.SignupPassword != nil || in.UseSavedMailbox || in.Mailbox != nil {
+		// A mailbox may accompany a password login: it is only used to read a
+		// second-factor code, never as the primary login method.
+		if in.Cookie != nil || in.SignupPassword != nil || in.UseSavedMailbox {
 			return nil, reject(400, "账号密码登录不能同时使用其他登录方式")
 		}
 		if !emailAddress.MatchString(email) {
@@ -130,7 +173,17 @@ func (q *loginQueue) prepare(in loginInput, p *Pool) (*loginJob, error) {
 		if err != nil {
 			return nil, err
 		}
-		account = Account{ID: id, Name: name, Groups: []string{"default"}, MaxConcurrency: 2, CreatedAt: dateStamp()}
+		group := p.DefaultGroup
+		if in.Group != "" {
+			if !p.hasGroup(in.Group) {
+				return nil, reject(400, "请选择有效的账号分组")
+			}
+			group = in.Group
+		}
+		if group == "" {
+			group = "default"
+		}
+		account = Account{ID: id, Name: name, Groups: []string{group}, MaxConcurrency: 2, CreatedAt: dateStamp()}
 	}
 	method := "email"
 	if in.Cookie != nil {
@@ -147,8 +200,22 @@ func (q *loginQueue) prepare(in loginInput, p *Pool) (*loginJob, error) {
 	} else if in.Password != nil {
 		accountPassword = *in.Password
 	}
+	var browserSignup *register.Signup
+	if browserSignupInput(in) {
+		browserSignup = &register.Signup{Email: email, Password: *in.SignupPassword}
+		if !browserSignup.Valid() {
+			return nil, reject(400, "请提供有效的注册邮箱和独立注册密码")
+		}
+	}
 	prepared = true
-	j := &loginJob{view: jobView{ID: jobID, AccountID: account.ID, Existing: in.AccountID != "", Name: valueOr(account.Name, account.ID), Email: email, Method: method, Signup: in.SignupPassword != nil, State: "queued", Message: "正在排队"}, account: account, cookie: in.Cookie, signupPassword: in.SignupPassword, password: in.Password, accountPassword: accountPassword, mailbox: mail, usesSavedMailbox: in.UseSavedMailbox, lock: lock, done: make(chan struct{})}
+	poolName := "login"
+	if in.SignupPassword != nil {
+		poolName = "registration"
+	}
+	j := &loginJob{browserSignup: browserSignup, view: jobView{ID: jobID, AccountID: account.ID, Existing: in.AccountID != "", Name: valueOr(account.Name, account.ID), Email: email, Method: method, Mode: in.Mode, Signup: in.SignupPassword != nil, State: "queued", Message: "正在排队", Pool: poolName}, account: account, cookie: in.Cookie, signupPassword: in.SignupPassword, password: in.Password, accountPassword: accountPassword, mailbox: mail, usesSavedMailbox: in.UseSavedMailbox, lock: lock, done: make(chan struct{})}
+	if browserSignup != nil && q.admin != nil {
+		j.browserMailbox = &browserTestMailbox{admin: q.admin, email: email}
+	}
 	j.recordProgress("queued", "waiting", "等待空闲的处理进程")
 	return j, nil
 }

@@ -19,17 +19,23 @@ function clearLoginPassword() {
   $('login-password').type = 'password';
 }
 
+function reloginSavedPassword() {
+  return state.relogin ? state.accounts.find(account => account.id === state.relogin)?.passwordSaved === true : false;
+}
+
 function updateMethod() {
   const intent = $('account-intent').value;
   const email = intent !== 'cookie';
   const signup = intent === 'signup';
   const signin = intent === 'signin';
+  const savedPassword = signin && reloginSavedPassword();
   const method = $('login-method').value;
   $('account-directory-label').hidden = !signup || Boolean(state.relogin) || $('account-directory').length < 2;
   $('email-label').hidden = !email;
   $('account-email').required = email;
   $('account-email').readOnly = signup && Boolean(state.relogin);
   $('login-method-label').hidden = !signup;
+  $('account-group-label').hidden = Boolean(state.relogin);
   $('signup-password-label').hidden = !signup;
   $('signup-show-label').hidden = !signup;
   $('signup-password-hint').hidden = !signup;
@@ -38,7 +44,11 @@ function updateMethod() {
   $('login-password-label').hidden = !signin;
   $('login-show-label').hidden = !signin;
   $('login-password-hint').hidden = !signin;
-  $('login-password').required = signin;
+  $('login-password').required = signin && !savedPassword;
+  $('login-password').placeholder = savedPassword ? '已保存旧密码，留空使用' : '';
+  $('login-password-hint').textContent = savedPassword
+    ? '此账号已保存旧密码，留空将使用旧密码登录；填写新密码时会改用新密码，并在成功后覆盖保存。'
+    : '使用已有 Capy 账号的密码登录，登录成功后密码会加密保存在本地，不会显示在任务记录或日志中。';
   if (!signin) clearLoginPassword();
   $('cookie-label').hidden = email;
   $('account-cookie').required = !email;
@@ -71,6 +81,9 @@ export function openAccount(id = null) {
   $('account-name-label').hidden = Boolean(id);
   $('account-name').value = account?.name || '';
   $('account-email').value = account?.email || '';
+  const groupPicker = $('account-group');
+  groupPicker.replaceChildren(...state.groups.map(group => new Option(group, group)));
+  groupPicker.value = account?.group || state.defaultGroup;
   updateMailboxProvider();
   if (id) $('account-intent').value = 'signin';
   $('account-fields').hidden = false;
@@ -219,6 +232,7 @@ $('account-form').addEventListener('submit', async (event) => {
       const input = { name: $('account-name').value.trim(), accountId: state.relogin };
       const method = $('login-method').value;
       const intent = $('account-intent').value;
+      if (!state.relogin) input.group = $('account-group').value;
       if (intent === 'cookie') input.cookie = $('account-cookie').value.trim();
       else {
         input.email = $('account-email').value.trim();
@@ -226,7 +240,10 @@ $('account-form').addEventListener('submit', async (event) => {
           input.signupPassword = $('signup-password').value;
           if (method === 'mailbox') input.mailbox = mailboxInput(accountMailbox);
         } else {
-          input.password = $('login-password').value;
+          const password = $('login-password').value;
+          if (password) input.password = password;
+          else if (reloginSavedPassword()) input.useSavedPassword = true;
+          else throw new Error('请填写 Capy 账号密码');
         }
       }
       job = await api('/account-login', input);

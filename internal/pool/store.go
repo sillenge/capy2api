@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 )
 
 type Account struct {
@@ -36,10 +37,17 @@ type Key struct {
 }
 
 const defaultHeartbeatInterval = 60
+const defaultLoginConcurrency = 5
+const defaultRegistrationConcurrency = 1
+const maxPoolConcurrency = 16
 
 type Pool struct {
 	DeveloperMode            bool      `json:"developerMode,omitempty"`
 	HeartbeatIntervalSeconds int       `json:"heartbeatIntervalSeconds,omitempty"`
+	LoginConcurrency         int       `json:"loginConcurrency,omitempty"`
+	RegistrationConcurrency  int       `json:"registrationConcurrency,omitempty"`
+	AccountGroups            []string  `json:"accountGroups,omitempty"`
+	DefaultGroup             string    `json:"defaultGroup,omitempty"`
 	Version                  int       `json:"version"`
 	Accounts                 []Account `json:"accounts"`
 	Keys                     []Key     `json:"keys"`
@@ -50,7 +58,7 @@ var validID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$`)
 var validHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func decodePool(data []byte) (*Pool, error) {
-	p := Pool{HeartbeatIntervalSeconds: defaultHeartbeatInterval}
+	p := Pool{HeartbeatIntervalSeconds: defaultHeartbeatInterval, LoginConcurrency: defaultLoginConcurrency, RegistrationConcurrency: defaultRegistrationConcurrency, DefaultGroup: "default"}
 	if err := json.Unmarshal(data, &p); err != nil {
 		return nil, err
 	}
@@ -69,9 +77,28 @@ func decodePool(data []byte) (*Pool, error) {
 	if p.HeartbeatIntervalSeconds < 1 || p.HeartbeatIntervalSeconds > 86400 || string(fields.HeartbeatInterval) == "null" {
 		return nil, errors.New("心跳间隔须为 1–86400 秒的整数")
 	}
+	if p.LoginConcurrency == 0 {
+		p.LoginConcurrency = defaultLoginConcurrency
+	}
+	if p.RegistrationConcurrency == 0 {
+		p.RegistrationConcurrency = defaultRegistrationConcurrency
+	}
+	if p.LoginConcurrency < 1 || p.RegistrationConcurrency < 1 {
+		return nil, errors.New("池并发数须为 1–16 的整数")
+	}
+	// Older versions allowed up to 100 threads; clamp them to the current cap.
+	if p.LoginConcurrency > maxPoolConcurrency {
+		p.LoginConcurrency = maxPoolConcurrency
+	}
+	if p.RegistrationConcurrency > maxPoolConcurrency {
+		p.RegistrationConcurrency = maxPoolConcurrency
+	}
+	if err := p.normalizeGroups(); err != nil {
+		return nil, err
+	}
 	ids := map[string]bool{}
 	for i, a := range p.Accounts {
-		if !validID.MatchString(a.ID) || ids[a.ID] || len(a.Groups) == 0 || a.MaxConcurrency < 1 || a.Revision < 0 || (fields.Accounts[i]["revision"] != nil && !present(fields.Accounts[i], "revision")) || !present(fields.Accounts[i], "enabled", "priority") {
+		if !validID.MatchString(a.ID) || ids[a.ID] || len(a.Groups) != 1 || a.MaxConcurrency < 1 || a.Revision < 0 || (fields.Accounts[i]["revision"] != nil && !present(fields.Accounts[i], "revision")) || !present(fields.Accounts[i], "enabled", "priority") {
 			return nil, errors.New("账号调度配置错误")
 		}
 		ids[a.ID] = true
@@ -91,7 +118,7 @@ func decodePool(data []byte) (*Pool, error) {
 			if !ids[k.AccountID] {
 				return nil, errors.New("密钥绑定的账号不存在")
 			}
-		} else if !validID.MatchString(k.Group) {
+		} else if !validID.MatchString(k.Group) || !slices.Contains(p.AccountGroups, k.Group) {
 			return nil, errors.New("密钥分组格式错误")
 		}
 		keyIDs[k.ID] = true
@@ -103,6 +130,72 @@ func decodePool(data []byte) (*Pool, error) {
 	}
 	return &p, nil
 }
+
+// normalizeGroups migrates legacy multi-group accounts to exactly one group,
+// keeps keys inside a valid group and moves ungrouped rows to the default.
+func (p *Pool) normalizeGroups() error {
+	add := func(groups *[]string, seen map[string]bool, group string) {
+		if validID.MatchString(group) && !seen[group] {
+			seen[group] = true
+			*groups = append(*groups, group)
+		}
+	}
+	if !validID.MatchString(p.DefaultGroup) {
+		p.DefaultGroup = "default"
+	}
+	groups := make([]string, 0, len(p.AccountGroups)+2)
+	seen := map[string]bool{}
+	add(&groups, seen, p.DefaultGroup)
+	for _, group := range p.AccountGroups {
+		add(&groups, seen, group)
+	}
+	accountGroup := make(map[string]string, len(p.Accounts))
+	for i := range p.Accounts {
+		group := ""
+		for _, candidate := range p.Accounts[i].Groups {
+			if !validID.MatchString(candidate) {
+				continue
+			}
+			// Keep legacy groups visible even after collapsing the account.
+			add(&groups, seen, candidate)
+			if group == "" {
+				group = candidate
+			}
+		}
+		if group == "" {
+			group = p.DefaultGroup
+		}
+		p.Accounts[i].Groups = []string{group}
+		accountGroup[p.Accounts[i].ID] = group
+		add(&groups, seen, group)
+	}
+	for i := range p.Keys {
+		if p.Keys[i].AccountID != "" {
+			if group, ok := accountGroup[p.Keys[i].AccountID]; ok {
+				p.Keys[i].Group = group
+			}
+		}
+		if !validID.MatchString(p.Keys[i].Group) {
+			p.Keys[i].Group = p.DefaultGroup
+		}
+		add(&groups, seen, p.Keys[i].Group)
+	}
+	if len(groups) > 100 {
+		return errors.New("账号分组最多 100 个")
+	}
+	p.AccountGroups = groups
+	return nil
+}
+
+func (p *Pool) hasGroup(group string) bool {
+	for _, candidate := range p.AccountGroups {
+		if candidate == group {
+			return true
+		}
+	}
+	return false
+}
+
 func present(fields map[string]json.RawMessage, names ...string) bool {
 	for _, name := range names {
 		if len(fields[name]) == 0 || string(fields[name]) == "null" {
@@ -120,14 +213,9 @@ func (p *Pool) authenticate(secret string) (Key, bool) {
 }
 func permits(k Key, a Account) bool {
 	if k.AccountID != "" {
-		return k.AccountID == a.ID
+		return k.AccountID == a.ID && slices.Contains(a.Groups, k.Group)
 	}
-	for _, g := range a.Groups {
-		if g == k.Group {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(a.Groups, k.Group)
 }
 
 type Store struct {
@@ -169,6 +257,10 @@ func (s *Store) editTx(edit func(*Pool, *sql.Tx) error) error {
 		}
 		doc["heartbeatIntervalSeconds"], _ = json.Marshal(p.HeartbeatIntervalSeconds)
 		doc["developerMode"], _ = json.Marshal(p.DeveloperMode)
+		doc["loginConcurrency"], _ = json.Marshal(p.LoginConcurrency)
+		doc["registrationConcurrency"], _ = json.Marshal(p.RegistrationConcurrency)
+		doc["accountGroups"], _ = json.Marshal(p.AccountGroups)
+		doc["defaultGroup"], _ = json.Marshal(p.DefaultGroup)
 		next, err := json.Marshal(doc)
 		if err != nil {
 			return err

@@ -126,7 +126,41 @@ function signupStep({ step, site, bootstrap, account, code }) {
     return filled.map(el => el.value).join('') === code ? 'done' : 'stop';
   }
 
+  const dismissPasswordSavePrompt = () => {
+    const dialogs = [...document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"]')]
+      .filter(dialog => enabled(dialog) && /save (?:your )?password|password save/i.test(norm(dialog.innerText || dialog.textContent || '')));
+    for (const dialog of dialogs) {
+      const controls = [...dialog.querySelectorAll('button,[role="button"],a')].filter(enabled);
+      const dismiss = controls.find(control => /^(never|not now|no thanks|close|cancel)$/i.test(text(control)));
+      if (dismiss) {
+        clickControl(dismiss);
+        return true;
+      }
+    }
+    return false;
+  };
+  if (dismissPasswordSavePrompt()) return 'wait';
+
+  // Onboarding pages sometimes ignore the first click while a request is in
+  // flight. Retry Continue/Skip every 45s until the next step's text appears.
+  const retryClickInterval = 45000;
+  const clickDue = (key, control) => {
+    if (!control) return false;
+    const last = state[key] || 0;
+    if (last && Date.now() - last < retryClickInterval) return false;
+    clickControl(control);
+    state[key] = Date.now();
+    return true;
+  };
+
   if (step === 'workspace_for') {
+    if (bodyText.includes('what should we call you')) {
+      if (!state.registrationCompleteReported) {
+        state.registrationCompleteReported = true;
+        return 'completed';
+      }
+      return 'done';
+    }
     if (!bodyText.includes('who is this workspace for')) {
       // The OTP page may submit automatically. If it waits for a second
       // Continue, let any automatic submit settle before clicking it once.
@@ -147,6 +181,10 @@ function signupStep({ step, site, bootstrap, account, code }) {
       }
       return 'wait';
     }
+    if (!state.registrationCompleteReported) {
+      state.registrationCompleteReported = true;
+      return 'completed';
+    }
     const next = findControl(['continue']);
     if (!state.justMeChosen || !next) {
       if (!state.justMeChosen || Date.now() - (state.justMeClickedAt || 0) > 1500) {
@@ -159,11 +197,12 @@ function signupStep({ step, site, bootstrap, account, code }) {
       }
       return 'wait';
     }
-    clickControl(next);
-    return 'done';
+    clickDue('workspaceForClickedAt', next);
+    return 'wait';
   }
 
   if (step === 'workspace_name') {
+    if (bodyText.includes('bring a model subscription')) return 'done';
     if (!bodyText.includes('what should we call you')) return 'wait';
     const nameInput = [...document.querySelectorAll('input,textarea')].filter(writable).find(el =>
       !el.matches(otpSelector) && !['hidden', 'checkbox', 'radio', 'password', 'email', 'submit', 'button', 'file'].includes((el.type || '').toLowerCase()));
@@ -176,38 +215,34 @@ function signupStep({ step, site, bootstrap, account, code }) {
     }
     const next = findControl(['continue']);
     if (!next) return 'wait';
-    clickControl(next);
-    return 'done';
+    clickDue('workspaceNameClickedAt', next);
+    return 'wait';
   }
 
   if (step === 'subscription') {
+    if (bodyText.includes('connect github')) return 'done';
     if (!bodyText.includes('bring a model subscription')) return 'wait';
     const next = findControl(['continue']);
     if (!next) return 'wait';
-    clickControl(next);
-    return 'done';
+    clickDue('subscriptionClickedAt', next);
+    return 'wait';
   }
 
   if (step === 'github') {
+    if (bodyText.includes('a few things worth turning on')) return 'done';
     if (!bodyText.includes('connect github')) return 'wait';
     const skip = findControl(['skip', 'skip for now', 'not now']);
     if (!skip) return 'wait';
-    clickControl(skip);
-    return 'done';
+    clickDue('githubClickedAt', skip);
+    return 'wait';
   }
 
   if (step === 'features') {
-    if (!bodyText.includes('a few things worth turning on')) return 'wait';
-    if (!state.featuresClickedAt) {
-      const next = findControl(['continue']);
-      if (!next) return 'wait';
-      clickControl(next);
-      state.featuresClickedAt = Date.now();
-      return 'wait';
-    }
-    const elapsed = Date.now() - state.featuresClickedAt;
-    if (elapsed < 500 || (elapsed < 1500 && bodyText.includes('a few things worth turning on'))) return 'wait';
-    return 'done';
+    if (!bodyText.includes('a few things worth turning on')) return 'done';
+    const next = findControl(['continue']);
+    if (!next) return 'wait';
+    clickDue('featuresClickedAt', next);
+    return 'wait';
   }
 
   // Wait for the registration dialog, not for unrelated scripts or images.

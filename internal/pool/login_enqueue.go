@@ -65,7 +65,6 @@ func (q *loginQueue) enqueue(inputs []loginInput, skipDuplicates bool) ([]jobVie
 			pendingEmails[email] = true
 		}
 	}
-
 	accepted := make([]loginInput, 0, len(inputs))
 	skipped := make([]duplicateLogin, 0)
 	batchEmails := map[string]bool{}

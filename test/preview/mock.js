@@ -4,7 +4,7 @@ export const mailboxReplies = [];
 const saved = new Map();
 let browserJob;
 let windowPreviews = 0;
-let settings = { heartbeatIntervalSeconds: 60, developerMode: false };
+let settings = { heartbeatIntervalSeconds: 60, developerMode: false, loginConcurrency: 5, registrationConcurrency: 1 };
 window.fetch = async (url, { body, signal } = {}) => {
   if (url.startsWith('blob:')) return report(url);
   if (body) writes.push({ url, body: JSON.parse(body) });
@@ -28,6 +28,7 @@ window.fetch = async (url, { body, signal } = {}) => {
     for (const user of JSON.parse(body).users) saved.delete(user.toLowerCase());
     return { ok: true, json: () => ({ ok: true }) };
   }
+  if (url.endsWith('/pools')) return { ok: true, json: () => ({}) };
   if (url === '/admin/api/mailbox-test') {
     if (mailboxReplies.length) return mailboxReplies.shift()(signal);
     const { mode, email, mailbox } = JSON.parse(body);
@@ -40,6 +41,14 @@ window.fetch = async (url, { body, signal } = {}) => {
       : mode === 'message' ? { detail: { subject: message.subject, text: '明天下午见' } }
       : { message: '测试完成', code: '123456' };
     return new Response(JSON.stringify({ type: 'complete', ...result }) + '\n');
+  }
+  if (url.endsWith('/account-groups')) {
+    const input = JSON.parse(body);
+    return { ok: true, json: () => input };
+  }
+  if (url.endsWith('/accounts/move')) {
+    const { ids } = JSON.parse(body);
+    return { ok: true, json: () => ({ moved: ids.length }) };
   }
   if (url.endsWith('/settings')) {
     settings = JSON.parse(body);
@@ -70,15 +79,31 @@ window.fetch = async (url, { body, signal } = {}) => {
     if (browserJob.id === 'test-window-1') browserJob = { ...browserJob, state: 'failed', message: '未收到步骤确认：4/15 · 等待浏览器就绪' };
     return { ok: true, json: () => ({ ...browserJob, browserLog: ['GET /fixture  200'] }) };
   }
+  if (url.endsWith('/account-import-signup')) {
+    const { accounts, mode } = JSON.parse(body);
+    if (accounts.some(account => account.email === 'json@example.test')) return { ok: false, json: () => ({ error: '模拟提交错误' }) };
+    return { ok: true, json: () => ({ jobs: accounts.map(({ email }) => ({ id: `job-${email}`, email, state: 'queued' })), duplicates: [] }) };
+  }
+  if (url.endsWith('/jobs/job-log')) {
+    return { ok: true, json: () => ({
+      id: 'job-log', email: 'existing@example.test', name: 'existing@example.test', method: 'password', state: 'complete',
+      progress: { stage: 'complete', label: '账号已入池', status: 'done' }, message: '账号已加入号池',
+      history: [{ stage: 'complete', label: '账号已入池', status: 'done', detail: '最后一条日志', at: new Date().toISOString() }],
+    }) };
+  }
   if (url.endsWith('/account-login')) {
-    const { email } = JSON.parse(body);
+    const { email, accountId } = JSON.parse(body);
     if (email === 'json@example.test') return { ok: false, json: () => ({ error: '模拟提交错误' }) };
+    if (accountId === 'existing') {
+      const job = { id: 'test', accountId: 'existing', email, name: email, signup: false, method: 'password', existing: true, state: 'complete' };
+      return { ok: true, json: () => job };
+    }
     const job = { id: 'test', accountId: 'test-account', email, name: email, signup: true, method: 'email', state: 'complete' };
     if (email === 'b@example.test') Object.assign(job, { state: 'code', prompt: { strategy: 'email_code' } });
     return { ok: true, json: () => job };
   }
   const data = (url.endsWith('/session') || url.endsWith('/login')) ? { authenticated: true, csrf: 'test' }
-    : url.endsWith('/overview') ? { browserTest: true, browserWindow: true, jobs: browserJob ? [browserJob] : [], accounts: [{ id: 'existing', email: 'existing@example.test' }], keys: [], settings }
+    : url.endsWith('/overview') ? { browserTest: true, browserWindow: true, jobs: browserJob ? [browserJob] : [], pools: { registration: { limit: 1, running: 0, queued: 0, threads: [] }, login: { limit: 5, running: 0, queued: 0, threads: [] } }, accounts: [{ id: 'existing', email: 'existing@example.test', group: 'default', passwordSaved: true, mailboxSaved: true, jobId: 'job-log', lastLog: '账号已加入号池' }], keys: [], groups: ['default', 'vip'], defaultGroup: 'default', settings }
     : { id: 'test', signup: true, state: 'complete' };
   return { ok: true, json: () => data };
 };

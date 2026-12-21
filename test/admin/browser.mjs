@@ -4,7 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { until } from '../gateway-fixture.mjs';
 
-export async function testBrowser({ test, request, jobUntil, store, gateway, browserTest, browserSignup, base, cookie, csrf, mailbox, password }) {
+export async function testBrowser({ test, request, jobUntil, store, gateway, browserTest, browserSignup, base, cookie, csrf, mailbox, password, mockState, resetEnrollCount }) {
   await test('浏览器测试强制鉴权、要求明确指定测试类型，默认禁用', async () => {
     const input = { email: 'demo@example.test' };
     await request('/browser-test', input, { status: 403, headers: { 'x-csrf-token': '' } });
@@ -187,5 +187,45 @@ export async function testBrowser({ test, request, jobUntil, store, gateway, bro
     assert.equal(store.loadPool().accounts.length, 0);
     fs.rmdirSync(sentinel);
     fs.unlinkSync(lease);
+  });
+  if (browserSignup) await test('批量注册的浏览器命令行模式完成官网注册、密码登录并入池', async () => {
+    browserSignup.allowSignup();
+    const email = browserSignup.input.email;
+    const signupPassword = browserSignup.input.signupPassword;
+    const previous = {
+      sessionEmail: mockState.sessionEmail,
+      passwordIdentifier: mockState.passwordIdentifier,
+      accountPassword: mockState.accountPassword,
+    };
+    mockState.sessionEmail = email;
+    mockState.passwordIdentifier = email;
+    mockState.accountPassword = signupPassword;
+    let job;
+    try {
+      ({ value: job } = await request('/account-login', { email, signupPassword, mode: 'cli' }, { status: 202 }));
+      assert.equal(job.signup, true);
+      assert.equal(job.mode, 'cli');
+      await jobUntil(job.id, (value) => value.state === 'code');
+      await request(`/jobs/${job.id}/code`, { code: '012345' });
+      const done = await jobUntil(job.id, (value) => value.state === 'complete');
+      assert.equal(done.cleanupStatus, 'succeeded');
+      assert.ok(done.browserLog.some((line) => /邮箱注册完成/.test(line)));
+      assert.ok(done.history.some((step) => step.stage === 'signup_done' && step.status === 'done'));
+      const row = store.loadPool().accounts.find((account) => account.email === email);
+      assert.equal(row.enabled, true);
+      assert.equal(store.readState(row.id, 'auth').via, 'password');
+      assert.ok(!JSON.stringify(done).includes(signupPassword));
+      assert.ok(store.readState(row.id, 'mailbox').sealed);
+    } finally {
+      mockState.sessionEmail = previous.sessionEmail;
+      mockState.passwordIdentifier = previous.passwordIdentifier;
+      mockState.accountPassword = previous.accountPassword;
+      if (job) {
+        await request(`/jobs/${job.id}/cancel`, {});
+        await request('/accounts/batch', { action: 'delete', ids: [job.accountId] });
+      }
+      resetEnrollCount();
+    }
+    assert.equal(store.loadPool().accounts.length, 0);
   });
 }

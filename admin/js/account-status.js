@@ -15,7 +15,9 @@ export function accountStatus(account) {
 }
 
 export function filteredAccounts() {
-  return state.accounts.filter((account) => state.accountFilter === 'all' || accountStatus(account).key === state.accountFilter);
+  return state.accounts.filter((account) =>
+    (state.accountFilter === 'all' || accountStatus(account).key === state.accountFilter) &&
+    (state.accountGroup === 'all' || (account.group || 'default') === state.accountGroup));
 }
 
 export function renderAccountStatus(cell, account, current) {

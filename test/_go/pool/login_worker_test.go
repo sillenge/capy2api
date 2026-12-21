@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -106,5 +107,28 @@ func TestAccountAuthRefreshPreservesUnknownFields(t *testing.T) {
 	custom, ok := got["custom"].(map[string]any)
 	if !ok || custom["keep"] != true {
 		t.Fatalf("unknown auth fields lost during refresh: %s", encoded)
+	}
+}
+
+func TestPasswordLoginAcceptsMailboxForSecondFactor(t *testing.T) {
+	dir := t.TempDir()
+	db := testState(t, dir)
+	store := &Store{db: db}
+	q := newLoginQueue(context.Background(), &runtime{options: Options{Data: dir}, engine: newEngine(store, time.Second)})
+	defer q.close()
+	password := "capy-account-password"
+	mailbox := mailboxInputMap(t, `{"provider":"outlook","auth":"oauth2","clientId":"00000000-abcd-0000-abcd-111111111111","refreshToken":"mail-token"}`)
+	job, err := q.prepare(loginInput{
+		Email: "friend@outlook.com", Password: &password, Mailbox: mailbox, normalizedMailbox: &mailboxConfig{
+			Provider: "outlook", Host: imapHosts["outlook"], Port: 993, User: "friend@outlook.com",
+			Folders: []string{"INBOX"}, Auth: "oauth2", ClientID: "00000000-abcd-0000-abcd-111111111111", RefreshToken: "mail-token",
+		},
+	}, &Pool{Version: 1, Accounts: []Account{}, Keys: []Key{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer job.lock.Close()
+	if job.view.Method != "password" || job.mailbox == nil || job.password == nil || *job.password != password {
+		t.Fatalf("password + mailbox job not prepared for second-factor codes: %+v", job.view)
 	}
 }

@@ -58,6 +58,9 @@ func registerAccountRoutes(register registerAdminRoute, a *admin) {
 	register(http.MethodPost, "accounts/{id}/toggle", withRecordID(a.toggleAccount))
 	register(http.MethodPost, "account-login", a.enqueueLogin)
 	register(http.MethodPost, "account-import", a.importAccounts)
+	register(http.MethodPost, "account-groups", a.updateAccountGroups)
+	register(http.MethodPost, "accounts/move", a.moveAccounts)
+	register(http.MethodPost, "account-import-signup", a.importSignupAccounts)
 	register(http.MethodGet, "jobs/{id}", a.loginJob)
 	register(http.MethodGet, "jobs/{id}/qr", a.loginQR)
 	register(http.MethodPost, "jobs/{id}/code", a.submitLoginCode)
@@ -188,7 +191,10 @@ func (a *admin) logout(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (p *Pool) adminSettings() map[string]any {
-	return map[string]any{"heartbeatIntervalSeconds": p.HeartbeatIntervalSeconds, "developerMode": p.DeveloperMode}
+	return map[string]any{
+		"heartbeatIntervalSeconds": p.HeartbeatIntervalSeconds, "developerMode": p.DeveloperMode,
+		"loginConcurrency": p.LoginConcurrency, "registrationConcurrency": p.RegistrationConcurrency,
+	}
 }
 
 func (a *admin) requireDeveloperMode() error {
@@ -206,6 +212,8 @@ func (a *admin) updateSettings(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		HeartbeatIntervalSeconds int
 		DeveloperMode            *bool // Older clients only update the heartbeat interval.
+		LoginConcurrency         *int
+		RegistrationConcurrency  *int
 	}
 	if err := readInput(w, r, inputLimit, &in); err != nil {
 		return err
@@ -213,17 +221,32 @@ func (a *admin) updateSettings(w http.ResponseWriter, r *http.Request) error {
 	if in.HeartbeatIntervalSeconds < 1 || in.HeartbeatIntervalSeconds > 86400 {
 		return reject(400, "心跳间隔须为 1–86400 秒的整数")
 	}
+	if in.LoginConcurrency != nil && (*in.LoginConcurrency < 1 || *in.LoginConcurrency > maxPoolConcurrency) {
+		return reject(400, "登录池并发数须为 1–16 的整数")
+	}
+	if in.RegistrationConcurrency != nil && (*in.RegistrationConcurrency < 1 || *in.RegistrationConcurrency > maxPoolConcurrency) {
+		return reject(400, "注册池并发数须为 1–16 的整数")
+	}
 	var settings map[string]any
 	if err := a.engine.Store.Edit(func(p *Pool) error {
 		p.HeartbeatIntervalSeconds = in.HeartbeatIntervalSeconds
 		if in.DeveloperMode != nil {
 			p.DeveloperMode = *in.DeveloperMode
 		}
+		if in.LoginConcurrency != nil {
+			p.LoginConcurrency = *in.LoginConcurrency
+		}
+		if in.RegistrationConcurrency != nil {
+			p.RegistrationConcurrency = *in.RegistrationConcurrency
+		}
 		settings = p.adminSettings()
 		return nil
 	}); err != nil {
 		return err
 	}
+	a.jobs.mu.Lock()
+	a.jobs.pump()
+	a.jobs.mu.Unlock()
 	server.JSON(w, http.StatusOK, settings)
 	return nil
 }

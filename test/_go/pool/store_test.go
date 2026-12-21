@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -23,7 +24,7 @@ func validPoolJSON(t *testing.T) map[string]any {
 }
 
 func TestPoolVersionOneValidation(t *testing.T) {
-	for _, field := range []string{"enabled", "priority", "maxConcurrency", "revision", "groups", "id"} {
+	for _, field := range []string{"enabled", "priority", "maxConcurrency", "revision", "id"} {
 		t.Run("account-null-"+field, func(t *testing.T) {
 			value := validPoolJSON(t)
 			value["accounts"].([]any)[0].(map[string]any)[field] = nil
@@ -33,7 +34,7 @@ func TestPoolVersionOneValidation(t *testing.T) {
 			}
 		})
 	}
-	for _, field := range []string{"enabled", "hash", "maxConcurrency", "rpm", "group"} {
+	for _, field := range []string{"enabled", "hash", "maxConcurrency", "rpm"} {
 		t.Run("key-null-"+field, func(t *testing.T) {
 			value := validPoolJSON(t)
 			value["keys"].([]any)[0].(map[string]any)[field] = nil
@@ -51,6 +52,16 @@ func TestPoolVersionOneValidation(t *testing.T) {
 	}
 	if k, ok := p.authenticate("secret"); !ok || k.ID != "friend" {
 		t.Fatal("legacy key cannot authenticate")
+	}
+	// Missing account/key groups fall back to the default group.
+	legacy := validPoolJSON(t)
+	delete(legacy["accounts"].([]any)[0].(map[string]any), "groups")
+	delete(legacy["keys"].([]any)[0].(map[string]any), "group")
+	data, _ = json.Marshal(legacy)
+	fallback, err := decodePool(data)
+	if err != nil || fallback.DefaultGroup != "default" || fallback.Accounts[0].Groups[0] != "default" ||
+		fallback.Keys[0].Group != "default" || !slices.Contains(fallback.AccountGroups, "default") {
+		t.Fatalf("ungrouped legacy rows were not moved to the default group: %+v, %v", fallback, err)
 	}
 	if _, ok := p.authenticate(""); ok {
 		t.Fatal("empty key accepted")
@@ -256,5 +267,35 @@ func TestCredentialRollbackOnInvalidPoolCommit(t *testing.T) {
 	}
 	if after, rev, err := stateDocument(store.db, "", poolDoc); err != nil || rev != version || string(after) != string(before) {
 		t.Fatalf("invalid edit changed pool: %v", err)
+	}
+}
+
+func TestAccountGroupsNormalizeToOneGroup(t *testing.T) {
+	value := validPoolJSON(t)
+	value["accounts"].([]any)[0].(map[string]any)["groups"] = []string{"friends", "vip"}
+	data, _ := json.Marshal(value)
+	p, err := decodePool(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Accounts[0].Groups) != 1 || p.Accounts[0].Groups[0] != "friends" {
+		t.Fatalf("multi-group account was not collapsed: %v", p.Accounts[0].Groups)
+	}
+	if !slices.Contains(p.AccountGroups, "friends") || !slices.Contains(p.AccountGroups, "vip") {
+		t.Fatalf("configured groups lost: %v", p.AccountGroups)
+	}
+	// A bound key follows its account's group.
+	value["keys"].([]any)[0].(map[string]any)["accountId"] = "alice"
+	value["keys"].([]any)[0].(map[string]any)["group"] = "vip"
+	data, _ = json.Marshal(value)
+	p, err = decodePool(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Keys[0].Group != "friends" {
+		t.Fatalf("bound key group = %q, want friends", p.Keys[0].Group)
+	}
+	if permits(p.Keys[0], p.Accounts[0]) != true {
+		t.Fatal("bound key could not use its account")
 	}
 }

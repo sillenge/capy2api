@@ -1,6 +1,9 @@
 <section id="accounts-panel" aria-label="账号列表">
   <div class="accounts-toolbar">
     <p id="accounts-summary" class="muted"></p>
+    <label class="filter-control">分组
+      <select id="account-group-filter" aria-label="按账号分组筛选"><option value="all">全部分组</option></select>
+    </label>
     <label class="filter-control">状态
       <select id="account-status-filter" aria-label="按账号状态筛选">
         <option value="all">全部状态</option>
@@ -21,12 +24,20 @@
     <button class="secondary" type="button" data-batch="accounts" data-action="disable" disabled>批量停用</button>
     <button class="secondary" type="button" data-batch="accounts" data-action="reconnect" disabled>批量重连</button>
     <button class="secondary batch-delete" type="button" data-batch="accounts" data-action="delete" disabled>批量删除</button>
+    <button class="secondary" type="button" id="accounts-select-group">全选本组</button>
+    <select id="accounts-move-group" aria-label="移动到分组"></select>
+    <button class="secondary" type="button" id="accounts-move" disabled>移动到分组</button>
   </div>
   <p id="accounts-batch-result" class="batch-result muted" role="status"></p>
   <div class="table-card"><div class="table-scroll"><table>
     <thead><tr><th class="select-cell" scope="col"><input id="accounts-select-all" type="checkbox" aria-label="全选当前显示的账号" disabled></th><th>账号</th><th>状态</th><th>使用中</th><th class="actions-heading">操作</th></tr></thead>
     <tbody id="accounts-body"></tbody>
   </table></div><div id="accounts-empty" class="empty" hidden><h2>添加第一个账号</h2><p>输入邮箱并验证登录后，就能为它生成访问密钥。</p><button id="empty-add-account" class="primary" type="button">添加账号</button></div><div id="accounts-filter-empty" class="empty" hidden><h2>没有匹配的账号</h2><p>换一个状态筛选条件试试。</p></div></div>
+  <section id="pools-panel" class="jobs-panel" hidden aria-label="批量运行预览">
+    <h2>批量运行预览</h2>
+    <p id="pools-summary" class="muted"></p>
+    <div id="pools-body"></div>
+  </section>
   <section id="jobs-panel" class="jobs-panel" hidden aria-label="注册和登录任务">
     <h2>注册和登录任务</h2>
     <div class="table-card"><div class="table-scroll"><table>
