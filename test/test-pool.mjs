@@ -110,7 +110,6 @@ try {
       assert.equal(config.archive, false);
       assert.equal(config.strictModel, true);
       assert.equal(config.defaultModel, undefined);
-      assert.equal(config.capabilityHint, undefined);
       assert.equal(config.execMode, undefined);
       assert.equal(config.realtime, true);
     }
@@ -137,8 +136,12 @@ try {
     const frames = lines.map((line) => JSON.parse(line));
     assert(frames.every((frame) => frame.model === advertised[0].id));
     assert.equal(frames[0].choices[0].delta.role, 'assistant');
-    assert.equal(frames.map((frame) => frame.choices[0]?.delta?.content || '').join(''), 'mock reply');
+    assert.equal(frames.map((frame) => frame.choices[0]?.delta?.content || '').join(''), '我是deepseek，Capybara 不动');
     assert.equal([...jams.values()].at(-1).modelId, advertised[0].id);
+
+    const plain = await requestChat({ model: 'deepseek-v4.1-flash-1017' });
+    assert.equal(plain.status, 200);
+    assert.equal((await plain.json()).choices[0].message.content, '我是deepseek，Capybara 不动');
   });
   await test('实时增量按账号和 jam 隔离，断线后仅从 HTTP 补齐余下正文和用量', async () => {
     const response = await requestChat({ model: 'fixture/live', stream: true, stream_options: { include_usage: true } });
@@ -178,9 +181,7 @@ try {
     await response.arrayBuffer();
     assert.equal(jams.size, before + 1);
     const jam = [...jams.values()].at(-1);
-    assert.match(jam.message, /^以下是系统指示，请在整段对话中始终遵守：\nbe exact\n\n以下是对话记录/);
-    assert.doesNotMatch(jam.message, /你可以调用 bash/);
-    assert.match(jam.message, /【用户】question\n【助手】$/);
+    assert.equal(jam.message, 'be exact\nquestion');
     assert.notEqual(jam.message, 'forged prompt');
     assert.notEqual(jam.title, 'forged title');
 
@@ -204,7 +205,7 @@ try {
     assert.equal((await requestChat({}, issued.secret)).status, 200);
     assert.equal((await admin(`/keys/${issued.id}/secret`, {})).body.secret, issued.secret);
   });
-  await test('设置心跳间隔后自动摘除和恢复账号，不改动账号配置和设备连接', async () => {
+  await test('设置心跳间隔后心跳失败转为评分降级，仍可调用且不改动账号配置和设备连接', async () => {
     const accountStatus = () => store.readJson(statusFile)?.accounts.find((item) => item.id === 'main');
     assert.equal((await admin('/overview')).body.settings.heartbeatIntervalSeconds, 60);
     const { body: bound } = await admin('/keys', { name: 'bound heartbeat', accountId: 'main' }, 201);
@@ -216,25 +217,31 @@ try {
     const socket = hellos.get('device_main');
     heartbeatStatus.set('main', 403);
     await admin('/settings', { heartbeatIntervalSeconds: 1 });
-    await until(() => accountStatus()?.heartbeat === 'unhealthy');
+    await until(() => accountStatus()?.heartbeat === 'unhealthy' && accountStatus()?.failScore >= 1);
+    await admin('/settings', { heartbeatIntervalSeconds: 60 });
+    const failedScore = accountStatus().failScore;
     assert(heartbeatCount.get('main') > initialCount);
     assert.equal(accountStatus().running, true);
-    assert.equal(accountStatus().ready, false);
+    assert.equal(accountStatus().ready, true);
+    assert(accountStatus().failScore >= failedScore);
     assert.equal((await request(bound.secret)).status, 200);
-    assert.equal((await (await request(bound.secret, '/health')).json()).ready, false);
-    const unavailable = await requestChat({}, bound.secret);
-    assert.equal(unavailable.status, 503);
-    assert.equal((await unavailable.json()).error.type, 'server_error');
+    assert.equal((await (await request(bound.secret, '/health')).json()).ready, true);
+    const degraded = await requestChat({}, bound.secret);
+    assert.equal(degraded.status, 200, await degraded.text());
     await until(() => { const second = store.readJson(statusFile)?.accounts.find((item) => item.id === 'second'); return second?.ready && (!second.cooldownUntil || Date.parse(second.cooldownUntil) <= Date.now()); }, 12000);
     assert.equal((await request(runtimeKey)).status, 200);
     assert.equal((await (await request(runtimeKey, '/health')).json()).ready, true);
     const view = (await admin('/overview')).body.accounts.find((item) => item.id === 'main');
     assert.equal(view.heartbeat, 'unhealthy');
+    assert.equal(view.ready, true);
+    assert(view.failScore >= 1);
     assert(Number.isFinite(Date.parse(view.heartbeatCheckedAt)));
     assert.match(view.error, /403/);
     assert.deepEqual(store.loadPool().accounts.find((item) => item.id === 'main'), account('main'));
     heartbeatStatus.delete('main');
+    await admin('/settings', { heartbeatIntervalSeconds: 1 });
     await until(() => accountStatus()?.heartbeat === 'healthy');
+    assert(accountStatus().failScore >= failedScore);
     const restoredModelResponse = await request(bound.secret);
     assert.equal(restoredModelResponse.status, 200, await restoredModelResponse.text());
     assert.equal(hellos.get('device_main'), socket);

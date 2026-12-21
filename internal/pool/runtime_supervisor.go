@@ -174,6 +174,7 @@ func (r *runtime) handle(ev event) {
 			s.heartbeat.generation++
 			s.heartbeat.checkedAt = time.Time{}
 			s.heartbeat.err = ""
+			s.heartbeat.failures = 0
 		}
 		s.Ready = ready
 		s.Error = "设备通道正在重连"

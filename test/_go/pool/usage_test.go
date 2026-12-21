@@ -37,7 +37,7 @@ func TestUsageSummaryAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	summary, recent, err := db.usageReport(t.Context(), time.Now().Add(-time.Hour), 1)
+	summary, recent, _, err := db.usageReport(t.Context(), time.Now().Add(-time.Hour), 1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,15 +47,15 @@ func TestUsageSummaryAndPersistence(t *testing.T) {
 	if summary.CachedTokenRate == nil || *summary.CachedTokenRate != 0.25 || summary.CacheReportedCount != 2 || summary.CachedInputTokens != 32 {
 		t.Fatalf("unexpected cache summary: %+v", summary)
 	}
-	if summary.TokenRateSamples != 1 || summary.AverageTokenRate < 29.9 || summary.AverageTokenRate > 30.1 {
-		t.Fatalf("unexpected stream token speed: %+v", summary)
+	if summary.TokenRateSamples != 1 || summary.AverageTokenRate != 24 {
+		t.Fatalf("unexpected end-to-end token speed: %+v", summary)
 	}
 	if len(recent) != 1 || recent[0].CachedInputTokens == nil || *recent[0].CachedInputTokens != unknownInputCached {
 		t.Fatalf("expected only newest record, got %+v", recent)
 	}
 
 	reloaded := testState(t, filepath.Dir(db.path))
-	_, rows, err := reloaded.usageReport(t.Context(), time.Time{}, 10)
+	_, rows, _, err := reloaded.usageReport(t.Context(), time.Time{}, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,8 +98,17 @@ func TestUsageMetadataDoesNotInventCacheAndDetectsFirstOutput(t *testing.T) {
 	if !hasGeneratedOutput([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0}]}}]}`)) {
 		t.Fatal("tool call chunk not detected")
 	}
-	if hasGeneratedOutput([]byte(`{"choices":[{"delta":{"content":""}}]}`)) {
-		t.Fatal("empty stream chunk must not count as first output")
+	if !hasGeneratedOutput([]byte(`{"choices":[{"delta":{"content":null,"reasoning_content":"step"}}]}`)) {
+		t.Fatal("reasoning chunk not detected")
+	}
+	for _, frame := range []string{
+		`{"choices":[{"delta":{"role":"assistant","content":"","reasoning_content":null}}]}`,
+		`{"choices":[{"delta":{"reasoning_content":"","tool_calls":[]},"finish_reason":"stop"}]}`,
+		`{"choices":[],"usage":{"completion_tokens":7}}`,
+	} {
+		if hasGeneratedOutput([]byte(frame)) {
+			t.Fatalf("empty stream chunk must not count as first output: %s", frame)
+		}
 	}
 }
 
@@ -167,7 +176,7 @@ func TestUsageRetentionDeletesOnlyOldestRow(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*), MIN(id) FROM usage_records`).Scan(&count, &oldest); err != nil || count != maxUsageRecords || oldest != 2 {
 		t.Fatalf("unexpected usage retention: count=%d oldest=%d err=%v", count, oldest, err)
 	}
-	summary, rows, err := db.usageReport(t.Context(), time.Time{}, 1)
+	summary, rows, _, err := db.usageReport(t.Context(), time.Time{}, 1, 0)
 	if err != nil || len(rows) != 1 || rows[0].Status != 201 || summary.Requests != maxUsageRecords {
 		t.Fatalf("unexpected retained usage: %+v, %v", summary, err)
 	}
@@ -181,14 +190,90 @@ func TestUsageReportWindowIsIndependentOfCompletionOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	summary, rows, err := db.usageReport(t.Context(), since, 1)
+	summary, rows, _, err := db.usageReport(t.Context(), since, 1, 0)
 	if err != nil || summary.Requests != 2 || len(rows) != 1 || !rows[0].At.Before(since) {
 		t.Fatalf("unexpected summary or completion order: %+v, %+v, %v", summary, rows, err)
 	}
 	if _, err := db.Exec(`UPDATE usage_records SET payload = 'invalid' WHERE id = 1`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := db.usageReport(t.Context(), since, 1); err == nil {
+	if _, _, _, err := db.usageReport(t.Context(), since, 1, 0); err == nil {
 		t.Fatal("corrupt record outside the detail limit silently omitted from totals")
+	}
+}
+
+func TestUsagePaginationAndEndToEndRate(t *testing.T) {
+	a := &admin{db: testState(t, t.TempDir())}
+	now := time.Now().UTC()
+	first, short, long := int64(300), 90, 150
+	for _, row := range []requestRecord{
+		{At: now.Add(-48 * time.Hour), KeyID: "old", DurationMS: 1000, requestMetadata: requestMetadata{tokenUsage: tokenUsage{OutputTokens: &long}}},
+		{At: now, KeyID: "stream", DurationMS: 1000, FirstTokenMS: &first, requestMetadata: requestMetadata{tokenUsage: tokenUsage{OutputTokens: &short}}},
+		{At: now, KeyID: "non-stream", DurationMS: 3000, requestMetadata: requestMetadata{tokenUsage: tokenUsage{OutputTokens: &long}}},
+		{At: now, KeyID: "zero", requestMetadata: requestMetadata{tokenUsage: tokenUsage{OutputTokens: &long}}},
+		{At: now, KeyID: "missing", DurationMS: 7000},
+	} {
+		if err := a.db.appendUsage(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		offset string
+		want   []string
+	}{
+		{"0", []string{"missing", "zero"}}, {"2", []string{"non-stream", "stream"}},
+		{"4", []string{"old"}}, {"6", nil},
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/usage?limit=2&offset="+tc.offset, nil)
+		if err := a.usage(w, r); err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Summary  usageSummary
+			Requests []requestRecord
+			Total    int
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Total != 5 || got.Summary.Requests != 4 || got.Summary.TokenRateSamples != 2 || got.Summary.AverageTokenRate != 60 || len(got.Requests) != len(tc.want) {
+			t.Fatalf("offset %s: %+v", tc.offset, got)
+		}
+		for i, key := range tc.want {
+			if got.Requests[i].KeyID != key {
+				t.Fatalf("offset %s row %d: want %q", tc.offset, i, key)
+			}
+		}
+	}
+	for _, offset := range []string{"-1", "10000", "bad"} {
+		if a.usage(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/usage?offset="+offset, nil)) == nil {
+			t.Errorf("accepted invalid offset %s", offset)
+		}
+	}
+}
+
+func TestAccountUsageHistoryAndRetention(t *testing.T) {
+	dir := t.TempDir()
+	db := testState(t, dir)
+	if _, err := db.Exec(`DELETE FROM state_documents WHERE name='account-usage-seeded'; INSERT INTO usage_records(payload) VALUES ('{"accountId":"alice","status":200,"inputTokens":1200000,"outputTokens":35,"cachedInputTokens":900}')`); err != nil {
+		t.Fatal(err)
+	}
+	db = testState(t, dir)
+	for n := 1; n <= failureLimit+1; n++ {
+		if err := db.appendUsage(requestRecord{AccountID: "alice", At: time.Now().UTC(), Status: 429, DurationMS: int64(n)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`DELETE FROM usage_records`); err != nil {
+		t.Fatal(err)
+	}
+	db = testState(t, dir)
+	u, err := loadAccountUsage(db, "alice")
+	if err != nil || u.Input != 1200000 || u.Output != 35 || u.Cached != 900 || u.Failures != failureLimit+1 || len(u.Recent) != failureLimit || u.Recent[0].DurationMS != failureLimit+1 || u.Recent[0].Reason == "" {
+		t.Fatalf("usage after restart: %+v, %v", u, err)
+	}
+	if other, err := loadAccountUsage(db, "bob"); err != nil || other.Input != 0 || other.Failures != 0 {
+		t.Fatalf("account isolation: %+v, %v", other, err)
 	}
 }

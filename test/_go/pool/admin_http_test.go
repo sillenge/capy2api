@@ -49,6 +49,7 @@ func TestAdminRoutesRequireSessionAndCSRF(t *testing.T) {
 		{http.MethodPost, "logout"}, {http.MethodPost, "settings"}, {http.MethodPost, "mailbox-test"},
 		{http.MethodGet, "mailbox-profiles"}, {http.MethodPost, "mailbox-profiles/import"}, {http.MethodPost, "mailbox-profiles/remove"},
 		{http.MethodPost, "accounts/batch"}, {http.MethodPost, "accounts/test/toggle"},
+		{http.MethodPost, "account-groups"}, {http.MethodPost, "account-groups/delete"}, {http.MethodPost, "accounts/move"},
 		{http.MethodPost, "browser-test"}, {http.MethodPost, "account-login"}, {http.MethodPost, "account-import"},
 		{http.MethodPost, "jobs/test-job/code"}, {http.MethodPost, "jobs/test-job/profile"}, {http.MethodPost, "jobs/test-job/cancel"},
 		{http.MethodPost, "keys"}, {http.MethodPost, "keys/batch"}, {http.MethodPost, "keys/test/secret"},

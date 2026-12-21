@@ -46,11 +46,11 @@ func (q *loginQueue) prepare(in loginInput, p *Pool) (*loginJob, error) {
 			return nil, reject(400, "请先选择已有账号")
 		}
 		if in.Cookie != nil || in.Password != nil || in.SignupPassword != nil || in.UseSavedMailbox || in.Mailbox != nil {
-			return nil, reject(400, "使用旧密码登录时不能同时使用其他登录方式")
+			return nil, reject(400, "使用默认密码登录时不能同时使用其他登录方式")
 		}
-		saved, err := q.runtime.engine.Store.db.accountPassword(q.runtime.engine.Store.db, account.ID)
+		saved, err := q.runtime.engine.Store.db.defaultAccountPassword(q.runtime.engine.Store.db, account.ID)
 		if errors.Is(err, os.ErrNotExist) || (err == nil && saved == "") {
-			return nil, reject(400, "此账号没有保存的旧密码，请手动输入密码或使用其他登录方式")
+			return nil, reject(400, "此账号没有可复用的默认密码，请手动输入密码或使用其他登录方式")
 		}
 		if err != nil {
 			return nil, err

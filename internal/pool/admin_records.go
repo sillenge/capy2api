@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"capy-proxy/internal/register"
 	"capy-proxy/internal/server"
@@ -52,8 +53,14 @@ func (a *admin) overview(w http.ResponseWriter) error {
 			email = account.Email
 		}
 		mailboxSaved, _ := stateExists(a.db, account.ID, mailboxDoc)
-		savedPassword, _ := a.db.accountPassword(a.db, account.ID)
-		row := map[string]any{"id": account.ID, "name": valueOr(account.Name, account.ID), "email": email, "enabled": account.Enabled, "groups": account.Groups, "group": account.Groups[0], "maxConcurrency": account.MaxConcurrency, "mailboxSaved": mailboxSaved, "passwordSaved": savedPassword != "", "ready": false, "active": 0, "cooldownUntil": 0, "error": account.LoginError, "loginStatus": account.LoginStatus, "loginError": account.LoginError, "heartbeat": "pending", "heartbeatCheckedAt": nil}
+		savedPassword, _ := a.db.defaultAccountPassword(a.db, account.ID)
+		row := map[string]any{"id": account.ID, "name": valueOr(account.Name, account.ID), "email": email, "enabled": account.Enabled, "groups": account.Groups, "group": account.Groups[0], "maxConcurrency": account.MaxConcurrency, "mailboxSaved": mailboxSaved, "passwordSaved": savedPassword != "", "ready": false, "active": 0, "cooldownUntil": 0, "failScore": 0, "error": account.LoginError, "loginStatus": account.LoginStatus, "loginError": account.LoginError, "heartbeat": "pending", "heartbeatCheckedAt": nil}
+		usage, err := loadAccountUsage(a.db, account.ID)
+		if err != nil {
+			return err
+		}
+		usage.Recent = nil
+		row["usage"] = usage
 		if log, ok := accountLogs[account.ID]; ok {
 			row["jobId"], row["lastLog"], row["jobState"] = log["jobId"], log["lastLog"], log["jobState"]
 		}
@@ -64,8 +71,10 @@ func (a *admin) overview(w http.ResponseWriter) error {
 		row["signupPlaceholder"] = placeholder
 		a.engine.mu.Lock()
 		if s := a.engine.states[account.ID]; s != nil && s.Revision == account.Revision {
-			row["ready"] = account.Enabled && s.Ready && s.heartbeat.healthy()
+			row["ready"] = account.Enabled && s.Ready && s.heartbeat.probed()
 			row["active"], row["error"] = s.Active, s.Error
+			s.decayScore(time.Now())
+			row["failScore"] = s.failScore
 			if !s.CooldownUntil.IsZero() {
 				row["cooldownUntil"] = s.CooldownUntil.UnixMilli()
 			}

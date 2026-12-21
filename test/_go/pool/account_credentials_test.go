@@ -14,7 +14,7 @@ func TestAccountPasswordStoredWithEncryptedMailbox(t *testing.T) {
 	if err := db.writeAccountMailbox(db, "alice", cfg, &password); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := db.accountPassword(db, "alice"); err != nil || got != password {
+	if got, err := db.defaultAccountPassword(db, "alice"); err != nil || got != password {
 		t.Fatalf("account password = %q, %v", got, err)
 	}
 	data, err := os.ReadFile(db.path)
@@ -27,7 +27,7 @@ func TestAccountPasswordStoredWithEncryptedMailbox(t *testing.T) {
 	if err := db.writeAccountMailbox(db, "alice", &updated, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := db.accountPassword(db, "alice"); err != nil || got != password {
+	if got, err := db.defaultAccountPassword(db, "alice"); err != nil || got != password {
 		t.Fatalf("mailbox update lost account password: %q, %v", got, err)
 	}
 	// Updating only the account password must keep the mailbox settings.
@@ -39,7 +39,7 @@ func TestAccountPasswordStoredWithEncryptedMailbox(t *testing.T) {
 	if err := db.readMailbox(db, "alice", mailboxDoc, &stored); err != nil || stored.Password != "new-mail-password" || stored.RefreshToken != "mail-token" {
 		t.Fatalf("password update lost mailbox settings: %+v, %v", stored, err)
 	}
-	if got, err := db.accountPassword(db, "alice"); err != nil || got != newPassword {
+	if got, err := db.defaultAccountPassword(db, "alice"); err != nil || got != newPassword {
 		t.Fatalf("updated account password = %q, %v", got, err)
 	}
 }

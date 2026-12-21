@@ -54,11 +54,13 @@ func newAdminHandler(a *admin) http.Handler {
 type registerAdminRoute func(method, route string, endpoint adminEndpoint)
 
 func registerAccountRoutes(register registerAdminRoute, a *admin) {
+	register(http.MethodGet, "accounts/{id}/failures", withRecordID(a.accountFailures))
 	register(http.MethodPost, "accounts/batch", func(w http.ResponseWriter, r *http.Request) error { return a.batchRecords(w, r, true) })
 	register(http.MethodPost, "accounts/{id}/toggle", withRecordID(a.toggleAccount))
 	register(http.MethodPost, "account-login", a.enqueueLogin)
 	register(http.MethodPost, "account-import", a.importAccounts)
 	register(http.MethodPost, "account-groups", a.updateAccountGroups)
+	register(http.MethodPost, "account-groups/delete", a.deleteAccountGroup)
 	register(http.MethodPost, "accounts/move", a.moveAccounts)
 	register(http.MethodPost, "account-import-signup", a.importSignupAccounts)
 	register(http.MethodGet, "jobs/{id}", a.loginJob)

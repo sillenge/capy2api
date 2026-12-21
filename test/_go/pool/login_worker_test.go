@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -131,4 +132,57 @@ func TestPasswordLoginAcceptsMailboxForSecondFactor(t *testing.T) {
 	if job.view.Method != "password" || job.mailbox == nil || job.password == nil || *job.password != password {
 		t.Fatalf("password + mailbox job not prepared for second-factor codes: %+v", job.view)
 	}
+}
+
+func TestReloginReusesDefaultPassword(t *testing.T) {
+	dir := t.TempDir()
+	db := testState(t, dir)
+	store := &Store{db: db}
+	q := newLoginQueue(context.Background(), &runtime{options: Options{Data: dir}, engine: newEngine(store, time.Second)})
+	defer q.close()
+	const id = "default-password-account"
+	if err := store.Edit(func(p *Pool) error {
+		p.Accounts = append(p.Accounts, Account{ID: id, Email: "friend@example.com", Groups: []string{"default"}, Enabled: true, MaxConcurrency: 2, Revision: 1})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A registered account may only have the mailbox password saved; it was the
+	// default Capy password and must be reused for re-login.
+	if err := db.write(func(tx *sql.Tx) error {
+		return db.writeAccountMailbox(tx, id, &mailboxConfig{
+			Provider: "custom", Host: "127.0.0.1", Port: 993, User: "friend@example.com",
+			Auth: "password", Password: "mailbox-default", Folders: []string{"INBOX"},
+		}, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := q.prepare(loginInput{AccountID: id, UseSavedPassword: true}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.password == nil || *job.password != "mailbox-default" || job.view.Method != "password" {
+		t.Fatalf("mailbox default password not reused: %+v", job.password)
+	}
+	job.lock.Close()
+
+	// A directly entered Capy password always wins over the mailbox fallback.
+	capy := "capy-default-password"
+	if err := db.write(func(tx *sql.Tx) error {
+		return db.writeAccountMailbox(tx, id, nil, &capy)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job, err = q.prepare(loginInput{AccountID: id, UseSavedPassword: true}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.password == nil || *job.password != capy {
+		t.Fatalf("saved Capy password was not preferred: %+v", job.password)
+	}
+	job.lock.Close()
 }

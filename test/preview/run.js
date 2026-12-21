@@ -2,6 +2,8 @@ import { testMailboxFilter } from './filter.js';
 import { report, writes } from './mock.js';
 import { el, check, tick } from './helpers.js';
 import { testSettings } from './settings.js';
+import { testGroups } from './groups.js';
+import { testUsage } from './usage.js';
 import { testPreview } from './imports.js';
 import { testRegistration } from './registration.js';
 import { testAutoMailbox } from './mailbox.js';
@@ -54,10 +56,13 @@ try {
   testTheme();
   await testSettings(writes);
   writes.length = 0;
+  await testGroups(writes);
+  writes.length = 0;
   await testPreview(writes);
   await testAutoMailbox(writes);
   await testRegistration(writes);
   await testSessionReset();
   await testMailboxFilter();
+  await testUsage();
   await report('/result', { method: 'POST', body: 'PASS' });
 } catch (error) { await report('/result', { method: 'POST', body: error.message }); }

@@ -1,4 +1,14 @@
 <section id="accounts-panel" aria-label="账号列表">
+  <section class="table-card group-settings" id="group-settings" aria-labelledby="group-settings-title">
+    <h2 id="group-settings-title">账号分组</h2>
+    <p class="muted">每个账号必须属于一个分组。删除分组时，可以选择把其中的账号移动到另一个分组，或连同账号一起删除；密钥只能使用自身分组内的账号。</p>
+    <div class="form-row group-add-row">
+      <label>新分组名称<input id="group-name" maxlength="48" placeholder="例如 vip" autocomplete="off"></label>
+      <button type="button" id="group-add" class="secondary">新建分组</button>
+    </div>
+    <ul id="group-list" class="group-list"></ul>
+    <p id="group-error" class="error" role="alert"></p>
+  </section>
   <div class="accounts-toolbar">
     <p id="accounts-summary" class="muted"></p>
     <label class="filter-control">分组
@@ -18,6 +28,7 @@
       </select>
     </label>
   </div>
+  <p id="accounts-usage" class="muted" hidden></p>
   <div class="batch-toolbar" aria-label="账号批量操作">
     <span id="accounts-selected" class="muted">已选 0 项</span>
     <button class="secondary" type="button" data-batch="accounts" data-action="enable" disabled>批量启用</button>

@@ -15,9 +15,13 @@ func (db *stateDB) migrateState(tx *sql.Tx, dir string) error {
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	switch version {
-	case 2:
+	if version == 2 {
 		return db.initMailboxVault(tx, false)
+	}
+	if os.Getenv("CAPY_REQUIRE_CURRENT_DB") == "1" {
+		return fmt.Errorf("数据库版本为 %d，替换部署不允许自动迁移", version)
+	}
+	switch version {
 	case 0:
 		if _, err := tx.Exec(`CREATE TABLE state_documents (
 			scope TEXT NOT NULL, name TEXT NOT NULL, payload BLOB NOT NULL,

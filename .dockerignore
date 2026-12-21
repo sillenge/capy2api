@@ -1,0 +1,8 @@
+# Only send runtime files, never the host configuration, database or backups.
+**
+!bin/
+!bin/capy-proxy
+!start.sh
+!models.json
+!admin/
+!admin/**

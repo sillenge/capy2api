@@ -1,7 +1,10 @@
 package pool
 
 import (
+	"context"
+	"database/sql"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 
@@ -72,6 +75,135 @@ func (a *admin) updateAccountGroups(w http.ResponseWriter, r *http.Request) erro
 		return err
 	}
 	server.JSON(w, http.StatusOK, map[string]any{"groups": groups, "defaultGroup": defaultGroup})
+	return nil
+}
+
+// deleteAccountGroup removes one group and either moves its accounts to another
+// group or deletes them together with their bound keys.
+func (a *admin) deleteAccountGroup(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Group       string
+		Mode        string
+		TargetGroup string
+	}
+	if err := readInput(w, r, inputLimit, &in); err != nil {
+		return err
+	}
+	group := strings.TrimSpace(in.Group)
+	target := strings.TrimSpace(in.TargetGroup)
+	if !validID.MatchString(group) {
+		return reject(400, "请选择要删除的分组")
+	}
+	if in.Mode != "move" && in.Mode != "delete" {
+		return reject(400, "请选择分组内账号的处理方式")
+	}
+	p, err := a.engine.Store.Load()
+	if err != nil {
+		return err
+	}
+	if !p.hasGroup(group) {
+		return reject(404, "分组不存在")
+	}
+	if group == p.DefaultGroup {
+		return reject(400, "默认分组不能删除，请先把其他分组设为默认分组")
+	}
+	if in.Mode == "move" && (target == group || !p.hasGroup(target)) {
+		return reject(400, "请选择另一个已存在的目标分组")
+	}
+
+	// Deleting accounts must not race a login commit or another administrator.
+	locks := make(map[string]*os.File)
+	defer func() {
+		for _, lock := range locks {
+			lock.Close()
+		}
+	}()
+	if in.Mode == "delete" {
+		for _, row := range p.Accounts {
+			if !slices.Contains(row.Groups, group) {
+				continue
+			}
+			lock, err := accountLock(a.options.Data, row.ID)
+			if err != nil {
+				return reject(409, "分组内有账号正在登录或被其他操作使用，请稍后重试")
+			}
+			locks[row.ID] = lock
+			if row.LoginStatus == accountLoginLogging {
+				return reject(409, "分组内有账号正在登录，请稍后重试")
+			}
+		}
+	}
+
+	var moved, deleted, revoked int
+	var groups []string
+	var defaultGroup string
+	var removed []string
+	err = a.engine.Store.editTx(func(p *Pool, tx *sql.Tx) error {
+		if !p.hasGroup(group) {
+			return reject(404, "分组不存在")
+		}
+		if p.DefaultGroup == group {
+			return reject(400, "默认分组不能删除，请先把其他分组设为默认分组")
+		}
+		p.AccountGroups = slices.DeleteFunc(p.AccountGroups, func(name string) bool { return name == group })
+		if in.Mode == "move" {
+			for i := range p.Accounts {
+				if !slices.Contains(p.Accounts[i].Groups, group) {
+					continue
+				}
+				p.Accounts[i].Groups = []string{target}
+				moved++
+			}
+			for i := range p.Keys {
+				if p.Keys[i].Group == group {
+					p.Keys[i].Group = target
+				}
+			}
+		} else {
+			ids := make(map[string]bool, len(locks))
+			for _, row := range p.Accounts {
+				if slices.Contains(row.Groups, group) {
+					ids[row.ID] = true
+					removed = append(removed, row.ID)
+				}
+			}
+			for id := range ids {
+				if _, err := tx.Exec(`DELETE FROM state_documents WHERE scope = ?`, id); err != nil {
+					return err
+				}
+			}
+			p.Accounts = slices.DeleteFunc(p.Accounts, func(row Account) bool { return ids[row.ID] })
+			before := len(p.Keys)
+			// Shared keys of the removed group have no accounts left to serve.
+			p.Keys = slices.DeleteFunc(p.Keys, func(key Key) bool { return ids[key.AccountID] || key.Group == group })
+			revoked = before - len(p.Keys)
+			deleted = len(ids)
+		}
+		groups, defaultGroup = p.AccountGroups, p.DefaultGroup
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var warnings []batchIssue
+	if deleted != 0 {
+		// Credentials and keys have already been revoked. Stop the workers before
+		// removing their local logs and worktrees.
+		stopped := a.jobs.runtime.waitStopped(context.WithoutCancel(r.Context()), removed...) == nil
+		for _, id := range removed {
+			if !stopped || os.RemoveAll(accountDir(a.options.Data, id)) != nil {
+				warnings = append(warnings, batchIssue{id, "账号已移出号池，但本地账号目录未能清理，请检查数据目录"})
+			}
+		}
+	}
+	out := map[string]any{
+		"groups": groups, "defaultGroup": defaultGroup,
+		"moved": moved, "deleted": deleted, "revokedKeys": revoked,
+	}
+	if len(warnings) != 0 {
+		out["warnings"] = warnings
+	}
+	server.JSON(w, http.StatusOK, out)
 	return nil
 }
 

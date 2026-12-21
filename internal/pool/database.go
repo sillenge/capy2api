@@ -62,15 +62,17 @@ func openState(dataDir string) (*stateDB, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Create with private permissions before SQLite creates any journal files.
-	// Do not open/close an existing database file outside SQLite's VFS.
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err == nil {
-		if err := file.Close(); err != nil {
+	// On a container replacement, a missing mount must not create a new pool.
+	if os.Getenv("CAPY_REQUIRE_CURRENT_DB") != "1" {
+		// Do not open/close an existing database file outside SQLite's VFS.
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			if err := file.Close(); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
-	} else if !errors.Is(err, os.ErrExist) {
-		return nil, err
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -86,7 +88,12 @@ func openState(dataDir string) (*stateDB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := db.write(func(tx *sql.Tx) error { return db.migrateState(tx, dataDir) }); err != nil {
+	if err := db.write(func(tx *sql.Tx) error {
+		if err := db.migrateState(tx, dataDir); err != nil {
+			return err
+		}
+		return seedAccountUsage(tx)
+	}); err != nil {
 		db.Close()
 		return nil, err
 	}

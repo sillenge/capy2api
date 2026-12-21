@@ -13,8 +13,12 @@
   .setting-row { gap: 12px; align-items: flex-start; }
   .setting-row:first-child { flex-direction: column; }
 }
-.group-settings { margin-top: 20px; padding: 20px 22px; }
+.group-settings { margin-bottom: 20px; padding: 20px 22px; }
 .group-settings h2 { margin-bottom: 8px; }
-.group-list { list-style: none; margin: 14px 0; padding: 0; }
-.group-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border-soft); }
-.group-list li:last-child { border-bottom: 0; }
+.group-settings > .muted { font-size: 13px; }
+.group-add-row { align-items: end; margin-top: 14px; }
+.group-add-row button { justify-self: start; }
+.group-list { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; padding: 0; }
+.group-list li { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-alt); }
+.group-list .demo-choice { margin: 0; gap: 6px; font-size: 13px; color: var(--text); }
+.group-list .text-button { padding: 2px 6px; font-size: 12px; }

@@ -170,12 +170,15 @@ func hasGeneratedOutput(payload []byte) bool {
 		return false
 	}
 	for _, choice := range frame.Choices {
-		for _, content := range []map[string]json.RawMessage{choice.Delta, choice.Message} {
-			if len(content["content"]) > 0 && string(content["content"]) != `null` && string(content["content"]) != `""` {
-				return true
-			}
-			if len(content["tool_calls"]) > 0 && string(content["tool_calls"]) != `null` && string(content["tool_calls"]) != `[]` {
-				return true
+		for _, part := range []map[string]json.RawMessage{choice.Delta, choice.Message} {
+			// The account streams reasoning before the answer on some models.
+			for _, field := range []string{"content", "reasoning_content", "tool_calls"} {
+				switch string(part[field]) {
+				case "", "null", `""`, "[]":
+					continue
+				default:
+					return true
+				}
 			}
 		}
 	}

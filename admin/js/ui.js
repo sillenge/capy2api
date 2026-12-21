@@ -75,3 +75,9 @@ export async function copy(value, fallback) {
 export function formatCount(value) {
   return value == null ? '—' : new Intl.NumberFormat().format(value);
 }
+
+export function formatTokens(count, threshold = 100000) {
+  if (count >= 1e9) return `${(count / 1e9).toFixed(1)}B`;
+  if (count >= 1e6) return `${(count / 1e6).toFixed(1)}M`;
+  return count >= threshold ? `${(count / 1000).toFixed(1)}k` : formatCount(count);
+}

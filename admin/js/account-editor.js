@@ -19,16 +19,13 @@ function clearLoginPassword() {
   $('login-password').type = 'password';
 }
 
-function reloginSavedPassword() {
-  return state.relogin ? state.accounts.find(account => account.id === state.relogin)?.passwordSaved === true : false;
-}
 
 function updateMethod() {
   const intent = $('account-intent').value;
   const email = intent !== 'cookie';
   const signup = intent === 'signup';
   const signin = intent === 'signin';
-  const savedPassword = signin && reloginSavedPassword();
+  const relogin = signin && Boolean(state.relogin);
   const method = $('login-method').value;
   $('account-directory-label').hidden = !signup || Boolean(state.relogin) || $('account-directory').length < 2;
   $('email-label').hidden = !email;
@@ -44,10 +41,10 @@ function updateMethod() {
   $('login-password-label').hidden = !signin;
   $('login-show-label').hidden = !signin;
   $('login-password-hint').hidden = !signin;
-  $('login-password').required = signin && !savedPassword;
-  $('login-password').placeholder = savedPassword ? '已保存旧密码，留空使用' : '';
-  $('login-password-hint').textContent = savedPassword
-    ? '此账号已保存旧密码，留空将使用旧密码登录；填写新密码时会改用新密码，并在成功后覆盖保存。'
+  $('login-password').required = signin && !relogin;
+  $('login-password').placeholder = relogin ? '留空使用默认密码' : '';
+  $('login-password-hint').textContent = relogin
+    ? '留空将复用默认密码：注册并登录的账号使用注册时的密码（默认是邮箱密码），Capy 密码登录的账号使用上次输入的密码；填写新密码会改用新密码并覆盖保存。'
     : '使用已有 Capy 账号的密码登录，登录成功后密码会加密保存在本地，不会显示在任务记录或日志中。';
   if (!signin) clearLoginPassword();
   $('cookie-label').hidden = email;
@@ -242,7 +239,7 @@ $('account-form').addEventListener('submit', async (event) => {
         } else {
           const password = $('login-password').value;
           if (password) input.password = password;
-          else if (reloginSavedPassword()) input.useSavedPassword = true;
+          else if (state.relogin) input.useSavedPassword = true;
           else throw new Error('请填写 Capy 账号密码');
         }
       }

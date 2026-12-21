@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"capy-proxy/internal/server"
@@ -18,9 +20,8 @@ const bodyLimit = 8 << 20
 const responseLimit = 32 << 20
 
 type gatewayHandler struct {
-	engine         *Engine
-	models         modelCatalog
-	capabilityHint bool
+	engine *Engine
+	models modelCatalog
 }
 
 func secret(r *http.Request) string {
@@ -132,16 +133,60 @@ func (h *gatewayHandler) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer lease.release()
-	h.forwardChat(w, r, lease, fields)
+	h.forwardChat(w, r, lease, p, body, fields)
 }
 
-func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lease *lease, fields map[string]json.RawMessage) {
+const timeoutRetries = 5
+
+var errAccountTimeout = errors.New("账号会话超时")
+
+type attemptWatchdog struct {
+	timer   *time.Timer
+	fired   atomic.Bool
+	stopped atomic.Bool
+}
+
+func newAttemptWatchdog(timeout time.Duration, onTimeout func()) *attemptWatchdog {
+	if timeout <= 0 {
+		timeout = defaultResponseTimeout
+	}
+	watchdog := &attemptWatchdog{}
+	watchdog.timer = time.AfterFunc(timeout, func() {
+		if watchdog.stopped.Load() {
+			return
+		}
+		watchdog.fired.Store(true)
+		onTimeout()
+	})
+	return watchdog
+}
+
+func (w *attemptWatchdog) stop() {
+	if w == nil {
+		return
+	}
+	w.stopped.Store(true)
+	w.timer.Stop()
+}
+
+func (w *attemptWatchdog) timedOut() bool { return w != nil && w.fired.Load() }
+
+type attemptOutcome int
+
+const (
+	attemptComplete attemptOutcome = iota
+	attemptTimeout
+)
+
+func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lease *lease, p *Pool, body chatBody, fields map[string]json.RawMessage) {
 	resolvedModel := h.models.resolve(fields["model"])
 	requestStarted := time.Now()
 	record := requestRecord{
 		At: requestStarted.UTC(), KeyID: lease.key.ID, KeyName: valueOr(lease.key.Name, lease.key.ID),
 		AccountID: lease.state.ID, AccountName: valueOr(lease.accountName, lease.state.ID), Model: resolvedModel,
 	}
+	var attempts []requestRecord
+	attemptStarted := requestStarted
 	capture := &statusCaptureWriter{ResponseWriter: w}
 	w = capture
 	defer func() {
@@ -154,10 +199,17 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 		}
 		record.DurationMS = time.Since(requestStarted).Milliseconds()
 		// Usage is best effort; the response has already been sent.
-		_ = h.engine.Store.db.appendUsage(record)
+		if len(attempts) > 0 {
+			final := record
+			final.At = attemptStarted.UTC()
+			final.DurationMS = time.Since(attemptStarted).Milliseconds()
+			attempts = append(attempts, final)
+		}
+		_ = h.engine.Store.db.appendUsage(record, attempts...)
 	}()
 	scope, scopeErr := prepareToolScope(fields["tools"], fields["tool_choice"], fields["parallel_tool_calls"])
 	if scopeErr != nil {
+		record.FailureReason = "客户端工具声明无效"
 		kind := "invalid_request_error"
 		if strings.HasPrefix(scopeErr.Error(), "tools 最多 ") {
 			kind = "too_many_tools"
@@ -170,10 +222,8 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 		}
 		return
 	}
-	// Do not promise command execution to callers who have not allowed it.
 	// Always replace client-supplied private metadata before forwarding.
-	hint := h.capabilityHint && isAllowedToolHandler(scope, "bash")
-	metadata, _ := json.Marshal(preparePrompt(fields["messages"], hint))
+	metadata, _ := json.Marshal(preparePrompt(fields["messages"]))
 	fields[privatePromptField] = metadata
 	toolMetadata, _ := json.Marshal(scope)
 	fields[privateToolScopeField] = toolMetadata
@@ -184,31 +234,89 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 		server.OpenAIError(w, 500, "无法编码账号请求", "server_error")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), h.engine.timeout+10*time.Second)
+	excluded := map[string]bool{}
+	failTimeout := func() {
+		if capture.status != 0 && strings.Contains(w.Header().Get("Content-Type"), "text/event-stream") {
+			stream := accountSSE{w: w}
+			stream.writeError(chatErrorPayload(http.StatusGatewayTimeout, "账号请求失败或超时", ""))
+			return
+		}
+		server.OpenAIError(w, 504, "账号请求失败或超时", "server_error")
+	}
+	for attempt := 0; ; attempt++ {
+		attemptStarted = time.Now()
+		outcome := h.forwardAttempt(w, r, lease, data, scope, &record, requestStarted)
+		if outcome != attemptTimeout {
+			return
+		}
+		excluded[lease.state.ID] = true
+		record.FailureReason = "账号请求超时"
+		if attempt >= timeoutRetries {
+			failTimeout()
+			return
+		}
+		if status, _, _ := h.engine.switchAccount(lease, p, body, excluded); status != 0 {
+			failTimeout()
+			return
+		}
+		attempts = append(attempts, requestRecord{
+			At: attemptStarted.UTC(), AccountID: record.AccountID, Model: resolvedModel,
+			Status: 504, DurationMS: time.Since(attemptStarted).Milliseconds(), FailureReason: "账号请求超时，已切换账号",
+		})
+		record.FailureReason = ""
+		record.AccountID = lease.state.ID
+		record.AccountName = valueOr(lease.accountName, lease.state.ID)
+	}
+}
+
+func isTimeoutError(ctx context.Context, err error) bool {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func (h *gatewayHandler) forwardAttempt(w http.ResponseWriter, r *http.Request, lease *lease, data []byte, scope privateToolScope, record *requestRecord, requestStarted time.Time) attemptOutcome {
+	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	watchdog := newAttemptWatchdog(h.engine.answerTimeout(), cancel)
+	defer watchdog.stop()
 	ctx = context.WithValue(ctx, socketContextKey{}, lease.state.Socket)
 	// A separate authority per account prevents sharing pooled connections across sockets.
 	upstream, err := http.NewRequestWithContext(ctx, r.Method, "http://"+lease.state.Epoch+r.URL.RequestURI(), bytes.NewReader(data))
 	if err != nil {
+		record.FailureReason = "无法构造账号请求"
 		server.OpenAIError(w, 502, "无法构造账号请求", "server_error")
-		return
+		return attemptComplete
 	}
 	upstream.Header.Set("Content-Type", "application/json")
 	upstream.Header.Set("Authorization", "Bearer "+lease.state.Secret)
 	response, err := h.engine.transport.RoundTrip(upstream)
 	if err != nil {
+		// A timeout lowers the account's failure score instead of pausing it.
+		if r.Context().Err() == nil && (isTimeoutError(ctx, err) || watchdog.timedOut()) {
+			lease.timeout()
+			return attemptTimeout
+		}
 		if r.Context().Err() == nil {
 			lease.cooldown(502, "")
 		}
+		record.FailureReason = "账号服务连接失败"
 		status := 502
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			status = 504
 		}
 		server.OpenAIError(w, status, "账号请求失败或超时", "server_error")
-		return
+		return attemptComplete
 	}
-	defer func() { applyRequestMetadata(&record, response.Trailer.Get(usageTrailer)) }()
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusGatewayTimeout {
+		// The account is ranked by its failure score, not paused outright.
+		lease.timeout()
+		return attemptTimeout
+	}
+	defer func() { applyRequestMetadata(record, response.Trailer.Get(usageTrailer)) }()
 	lease.cooldown(response.StatusCode, response.Header.Get("Retry-After"))
 	for _, name := range []string{"Content-Type", "Retry-After"} {
 		if v := response.Header.Get(name); v != "" {
@@ -217,60 +325,108 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
-	observe := lease.responseInspector(&record)
+	observe := lease.responseInspector(record)
 	if strings.Contains(response.Header.Get("Content-Type"), "text/event-stream") {
 		w.WriteHeader(response.StatusCode)
+		outputSeen := false
 		inspect := func(frame []byte) error {
-			if frame != nil && record.FirstTokenMS == nil && hasGeneratedOutput(frame) {
-				elapsed := time.Since(requestStarted).Milliseconds()
-				record.FirstTokenMS = &elapsed
+			if frame != nil && hasGeneratedOutput(frame) {
+				outputSeen = true
+				watchdog.stop()
+				if record.FirstTokenMS == nil {
+					elapsed := time.Since(requestStarted).Milliseconds()
+					record.FirstTokenMS = &elapsed
+				}
 			}
-			return observe(frame)
+			err := observe(frame)
+			if errors.Is(err, errAccountTimeout) && outputSeen {
+				// Once output has reached the client, expose the upstream timeout
+				// instead of replaying content from another account.
+				return nil
+			}
+			return err
 		}
 		if err := forwardSSE(w, response.Body, inspect, func(frame []byte) ([]byte, error) {
 			return rewriteToolCallPayload(frame, scope)
 		}); err != nil {
+			if r.Context().Err() == nil {
+				if errors.Is(err, errAccountTimeout) {
+					return attemptTimeout
+				}
+				if watchdog.timedOut() || isTimeoutError(ctx, err) {
+					lease.timeout()
+					return attemptTimeout
+				}
+			}
 			var invalid *toolArgumentError
 			if errors.As(err, &invalid) {
+				record.FailureReason = "工具参数无效"
 				record.Status = http.StatusBadGateway
 				stream := accountSSE{w: w}
 				stream.writeError(chatErrorPayload(record.Status, invalid.Error(), ""))
-				return
+				return attemptComplete
+			}
+			if record.Status == 0 {
+				record.Status = 502
+				record.FailureReason = "流式响应中断或格式异常"
 			}
 			panic(http.ErrAbortHandler)
 		}
-		return
+		return attemptComplete
 	}
 	payload, err := io.ReadAll(io.LimitReader(response.Body, responseLimit+1))
-	if err != nil || len(payload) > responseLimit {
+	if err != nil {
+		if r.Context().Err() == nil && (watchdog.timedOut() || isTimeoutError(ctx, err)) {
+			lease.timeout()
+			return attemptTimeout
+		}
+		record.FailureReason = "账号响应读取失败或过大"
 		server.OpenAIError(w, 502, "账号响应读取失败或过大", "server_error")
-		return
+		return attemptComplete
+	}
+	watchdog.stop()
+	if len(payload) > responseLimit {
+		record.FailureReason = "账号响应读取失败或过大"
+		server.OpenAIError(w, 502, "账号响应读取失败或过大", "server_error")
+		return attemptComplete
 	}
 	// For non-streaming errors the HTTP status already determined cooldown.
 	// A missing or string error.code must not turn a 400 into a second 502.
 	if response.StatusCode >= 400 {
+		var failure struct {
+			Error responseError `json:"error"`
+		}
+		if json.Unmarshal(payload, &failure) == nil {
+			record.FailureReason = failure.Error.reason()
+		}
 		w.WriteHeader(response.StatusCode)
 		w.Write(payload)
-		return
+		return attemptComplete
 	}
 	if len(scope.HandlerTools) > 0 && json.Valid(payload) {
 		payload, err = rewriteToolCallPayload(payload, scope)
 		if err != nil {
 			msg := "账号工具响应无法映射"
+			record.FailureReason = msg
 			var invalid *toolArgumentError
 			if errors.As(err, &invalid) {
 				msg = invalid.Error()
 			}
 			server.OpenAIError(w, 502, msg, "server_error")
-			return
+			return attemptComplete
 		}
 	}
 	if len(payload) > 0 && (strings.Contains(response.Header.Get("Content-Type"), "json") || json.Valid(payload)) {
 		if err := observe(payload); err != nil {
+			if errors.Is(err, errAccountTimeout) {
+				return attemptTimeout
+			}
+			record.FailureReason = "账号响应格式或工具归属异常"
 			server.OpenAIError(w, 502, "账号响应格式或工具归属异常", "server_error")
-			return
+			return attemptComplete
 		}
 	}
 	w.WriteHeader(response.StatusCode)
 	w.Write(payload)
+	return attemptComplete
 }

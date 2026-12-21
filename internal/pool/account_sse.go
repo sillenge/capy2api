@@ -13,6 +13,7 @@ type accountSSE struct {
 	created   int64
 	closed    bool
 	emitted   strings.Builder
+	rewriter  *selfNameRewriter
 }
 
 func newAccountSSE(w http.ResponseWriter, id string, created int64, model string) *accountSSE {
@@ -22,7 +23,7 @@ func newAccountSSE(w http.ResponseWriter, id string, created int64, model string
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(200)
-	s := &accountSSE{w: w, id: id, created: created, model: model}
+	s := &accountSSE{w: w, id: id, created: created, model: model, rewriter: newSelfNameRewriter(model)}
 	s.chunk(map[string]any{"role": "assistant", "content": ""}, "")
 	return s
 }
@@ -30,6 +31,10 @@ func newAccountSSE(w http.ResponseWriter, id string, created int64, model string
 func (s *accountSSE) chunk(delta map[string]any, finish string) {
 	if s.closed {
 		return
+	}
+	// A finish chunk must not overtake text the rewriter is still holding back.
+	if finish != "" {
+		s.flushContent()
 	}
 	var f any
 	if finish != "" {
@@ -50,7 +55,17 @@ func (s *accountSSE) snapshot(text string) {
 
 func (s *accountSSE) content(text string) {
 	s.emitted.WriteString(text)
-	s.chunk(map[string]any{"content": text}, "")
+	if out := s.rewriter.push(text); out != "" {
+		s.chunk(map[string]any{"content": out}, "")
+	}
+}
+
+// flushContent emits the tail the rewriter held back while it waited for a
+// possible match to complete.
+func (s *accountSSE) flushContent() {
+	if out := s.rewriter.flush(); out != "" {
+		s.chunk(map[string]any{"content": out}, "")
+	}
 }
 
 func (s *accountSSE) ping() {
@@ -73,6 +88,7 @@ func (s *accountSSE) done() {
 	if s.closed {
 		return
 	}
+	s.flushContent()
 	_, _ = io.WriteString(s.w, "data: [DONE]\n\n")
 	s.closed = true
 	s.flush()

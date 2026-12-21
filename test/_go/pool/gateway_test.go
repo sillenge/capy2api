@@ -34,9 +34,12 @@ func testHash(secret string) string {
 	return hex.EncodeToString(sum[:])
 }
 func newGateway(t *testing.T, handler http.HandlerFunc) *gatewayFixture {
+	return newGatewayAccounts(t, handler, []string{"alice", "bob"})
+}
+func newGatewayAccounts(t *testing.T, handler http.HandlerFunc, accountIDs []string) *gatewayFixture {
 	t.Helper()
 	f := &gatewayFixture{dir: t.TempDir(), pool: Pool{Version: 1, Accounts: []Account{}, Keys: []Key{}}}
-	for _, id := range []string{"alice", "bob"} {
+	for _, id := range accountIDs {
 		f.pool.Accounts = append(f.pool.Accounts, Account{ID: id, Groups: []string{"friends"}, Enabled: true, MaxConcurrency: 2, Revision: 1})
 	}
 	for _, id := range []string{"first", "second"} {
@@ -44,7 +47,7 @@ func newGateway(t *testing.T, handler http.HandlerFunc) *gatewayFixture {
 	}
 	f.engine = newEngine(&Store{db: testState(t, f.dir)}, time.Second)
 	f.save(t)
-	f.gateway = &gatewayHandler{engine: f.engine, models: newModelCatalog(nil, nil), capabilityHint: true}
+	f.gateway = &gatewayHandler{engine: f.engine, models: newModelCatalog(nil, nil)}
 	for _, account := range f.pool.Accounts {
 		dir, err := os.MkdirTemp("", "capy-test-")
 		if err != nil {
@@ -330,13 +333,17 @@ func TestSchedulerHeartbeatDoesNotCancelExistingLease(t *testing.T) {
 	defer original.release()
 	f.engine.mu.Lock()
 	f.engine.states["alice"].heartbeat.err = "unhealthy"
+	f.engine.states["alice"].addFailScore(time.Now())
 	f.engine.mu.Unlock()
-	if _, status, _, _ = f.engine.acquire(p, bound, chatBody{}); status != 503 {
-		t.Fatalf("bound lease should be rejected but got %d", status)
+	// A scored account is still callable; the bound key keeps using it.
+	degraded, status, _, _ := f.engine.acquire(p, bound, chatBody{})
+	if status != 0 || degraded.state.ID != "alice" {
+		t.Fatalf("bound key rejected or rerouted after heartbeat failure: status=%d account=%v", status, degraded.state)
 	}
+	degraded.release()
 	fallback, status, _, _ := f.engine.acquire(p, k, chatBody{})
 	if status != 0 || fallback.state.ID != "bob" {
-		t.Fatal("shared key did not switch to the healthy account", status)
+		t.Fatal("shared key did not prefer the zero-score account", status)
 	}
 	defer fallback.release()
 	f.engine.mu.Lock()
@@ -495,19 +502,21 @@ func TestGatewayToolAffinity(t *testing.T) {
 		t.Fatal("tool not registered")
 	}
 	toolBody := `{"messages":[{"role":"tool","tool_call_id":"call_b"}]}`
+	// Another key may continue the same tool call.
 	code, body = f.request(t, "second", "POST", "/v1/chat/completions", toolBody)
-	expectStatus(t, code, 400, body)
+	expectStatus(t, code, 200, body)
+	// The original key still works too.
 	code, body = f.request(t, "first", "POST", "/v1/chat/completions", toolBody)
 	expectStatus(t, code, 200, body)
 	f.engine.mu.Lock()
-	next := f.engine.owners["call_c"]
 	f.engine.states[o.AccountID].Epoch = "restarted"
 	f.engine.mu.Unlock()
-	if next.AccountID != o.AccountID {
-		t.Fatal("tool continuation changed account")
-	}
+	// A restarted account must not block the conversation.
 	code, body = f.request(t, "first", "POST", "/v1/chat/completions", toolBody)
-	expectStatus(t, code, 409, body)
+	expectStatus(t, code, 200, body)
+	// Unknown tool IDs fall back to a normal request instead of failing.
+	code, body = f.request(t, "first", "POST", "/v1/chat/completions", `{"messages":[{"role":"tool","tool_call_id":"missing"}]}`)
+	expectStatus(t, code, 200, body)
 }
 func TestForwardSSEFrames(t *testing.T) {
 	input := "event: message\r\ndata: {\r\ndata: \"choices\": []}\r\n\r\ndata: [DONE]\r\n\r\n"
@@ -635,12 +644,15 @@ func TestToolAffinityBusyAndMixedAccounts(t *testing.T) {
 	f.engine.mu.Lock()
 	first.state.Active = 2
 	f.engine.mu.Unlock()
+	// The preferred account is full, so the conversation continues on another.
 	code, body := f.request(t, "first", "POST", "/v1/chat/completions", `{"messages":[{"role":"tool","tool_call_id":"call_a"}]}`)
-	expectStatus(t, code, 429, body)
+	expectStatus(t, code, 200, body)
+	// Tool results from different accounts no longer force a rejection.
 	code, body = f.request(t, "first", "POST", "/v1/chat/completions", `{"messages":[{"role":"tool","tool_call_id":"call_a"},{"role":"tool","tool_call_id":"call_b"}]}`)
-	expectStatus(t, code, 400, body)
+	expectStatus(t, code, 200, body)
+	// Unknown tool IDs also fall back to normal routing.
 	code, body = f.request(t, "first", "POST", "/v1/chat/completions", `{"messages":[{"role":"tool","tool_call_id":"missing"}]}`)
-	expectStatus(t, code, 400, body)
+	expectStatus(t, code, 200, body)
 	f.engine.mu.Lock()
 	first.state.Active = 1
 	f.engine.mu.Unlock()
@@ -711,7 +723,7 @@ func TestGatewayUsageCapturesMetadataTrailerAfterStreamEOF(t *testing.T) {
 	}
 	response.Body.Close()
 
-	_, rows, err := f.engine.Store.db.usageReport(t.Context(), time.Time{}, 1)
+	_, rows, _, err := f.engine.Store.db.usageReport(t.Context(), time.Time{}, 1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

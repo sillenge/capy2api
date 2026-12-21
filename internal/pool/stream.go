@@ -84,14 +84,38 @@ func forwardSSE(w http.ResponseWriter, reader io.Reader, inspect func([]byte) er
 // globally would falsely collide when concurrent streams both begin with "call_".
 func (l *lease) inspector() func([]byte) error { return l.responseInspector(nil) }
 
+type responseError struct {
+	Code         json.RawMessage `json:"code"`
+	Type         string          `json:"type"`
+	UpstreamCode string          `json:"upstream_code"`
+	Message      string          `json:"message"`
+}
+
+// Never persist arbitrary upstream messages, which may echo client content.
+func (e responseError) reason() string {
+	if e.UpstreamCode == regionUnsupported {
+		return "当前地区不支持所选模型"
+	}
+	switch e.Message {
+	case "登录会话已失效，请在管理页重新登录", "工具结果来自不同对话，请分别回填", "工具调用已结束，请刷新对话", "等待上游对话超时，未收到完整回答，请检查设备工作区和上游状态":
+		return e.Message
+	}
+	switch e.Type {
+	case "authentication_error":
+		return "账号认证失败"
+	case "rate_limit_error":
+		return "上游请求频率受限"
+	case "invalid_request_error":
+		return "请求参数无效"
+	}
+	return ""
+}
+
 func (l *lease) responseInspector(record *requestRecord) func([]byte) error {
 	pending := map[int]map[int]string{}
 	return func(data []byte) error {
 		var v struct {
-			Error *struct {
-				Code json.RawMessage `json:"code"`
-				Type string          `json:"type"`
-			} `json:"error"`
+			Error   *responseError `json:"error"`
 			Choices []struct {
 				Index        int     `json:"index"`
 				FinishReason *string `json:"finish_reason"`
@@ -116,8 +140,16 @@ func (l *lease) responseInspector(record *requestRecord) func([]byte) error {
 			} else if v.Error.Type == "authentication_error" {
 				code = 401
 			}
-			if record != nil && code >= 400 && code <= 599 {
-				record.Status = code
+			if record != nil {
+				record.Status = 502
+				if code >= 400 && code <= 599 {
+					record.Status = code
+				}
+				record.FailureReason = v.Error.reason()
+			}
+			if code == http.StatusGatewayTimeout {
+				l.timeout()
+				return errAccountTimeout
 			}
 			l.cooldown(code, "")
 		}

@@ -96,7 +96,6 @@ func Run(ctx context.Context, options Options) error {
 	engine := newEngine(store, config.timeout)
 	gateway := &gatewayHandler{
 		engine: engine, models: loadModelCatalog(filepath.Join(root, "models.json"), config.modelOptions),
-		capabilityHint: config.capabilityHint,
 	}
 	r := &runtime{
 		options: options, engine: engine, proxyStore: proxyStore,
@@ -126,6 +125,7 @@ func Run(ctx context.Context, options Options) error {
 		cancelProbes()
 		r.proxyHealth.close()
 		r.heartbeatWG.Wait()
+		r.engine.closeHeartbeats()
 	}()
 	if err = r.checkDuplicates(); err != nil {
 		return err

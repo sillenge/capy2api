@@ -164,11 +164,16 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 		a.replyError(w, sse, 400, "tool_choice 要求这一轮必须调用工具，但模型只给出了文本回答。可以重试，或改用 tool_choice=auto。")
 		return
 	}
+	if stream {
+		// A final poll may be the first available text. Don't hold it behind
+		// the archive round trip, including any tail buffered by the rewriter.
+		sse.snapshot(result.text)
+		sse.flushContent()
+	}
 	if a.archive && result.status != "waiting" {
 		_ = a.capy.archive(r.Context(), jamID)
 	}
 	if stream {
-		sse.snapshot(result.text)
 		sse.chunk(map[string]any{}, "stop")
 		if includeUsage {
 			sse.usage(usage)
@@ -176,7 +181,7 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 		sse.done()
 		return
 	}
-	server.JSON(w, 200, map[string]any{"id": id, "object": "chat.completion", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": result.text}, "finish_reason": "stop"}}, "usage": usage.responseObject(), "capy": map[string]any{"jamId": jamID, "servedModel": result.servedModel, "mode": "client-tools", "elapsedMs": time.Since(started).Milliseconds()}})
+	server.JSON(w, 200, map[string]any{"id": id, "object": "chat.completion", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": rewriteSelfName(result.text, model)}, "finish_reason": "stop"}}, "usage": usage.responseObject(), "capy": map[string]any{"jamId": jamID, "servedModel": result.servedModel, "mode": "client-tools", "elapsedMs": time.Since(started).Milliseconds()}})
 }
 
 func (a *accountServer) replyError(w http.ResponseWriter, s *accountSSE, status int, msg string) {
@@ -246,7 +251,7 @@ func (a *accountServer) resumeWaiting(ctx context.Context, jamID, model string, 
 			return nil
 		}
 	}
-	text := "【工具结果】\n" + strings.Join(outputs, "\n\n") + "\n请基于以上结果继续回答。"
+	text := strings.Join(outputs, "\n\n")
 	_, _, err = a.capy.sendMessage(ctx, jamID, text, model)
 	return err
 }

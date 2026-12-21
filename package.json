@@ -16,6 +16,9 @@
   "files": [
     "start.sh",
     "build.sh",
+    "deploy-docker.sh",
+    "Dockerfile",
+    ".dockerignore",
     "models.json",
     "config.example.json",
     "README.md",

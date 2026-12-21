@@ -10,20 +10,42 @@ import (
 const maxUsageRecords = 10000
 
 type requestRecord struct {
-	At           time.Time `json:"at"`
-	KeyID        string    `json:"keyId"`
-	KeyName      string    `json:"keyName"`
-	AccountID    string    `json:"accountId"`
-	AccountName  string    `json:"accountName"`
-	Model        string    `json:"model,omitempty"`
-	Status       int       `json:"status"`
-	DurationMS   int64     `json:"durationMs"`
-	FirstTokenMS *int64    `json:"firstTokenMs,omitempty"`
+	At            time.Time `json:"at"`
+	KeyID         string    `json:"keyId"`
+	KeyName       string    `json:"keyName"`
+	AccountID     string    `json:"accountId"`
+	AccountName   string    `json:"accountName"`
+	Model         string    `json:"model,omitempty"`
+	Status        int       `json:"status"`
+	DurationMS    int64     `json:"durationMs"`
+	FirstTokenMS  *int64    `json:"firstTokenMs,omitempty"`
+	FailureReason string    `json:"failureReason,omitempty"`
 	requestMetadata
 }
 
-func (db *stateDB) appendUsage(record requestRecord) error {
-	return db.write(func(tx *sql.Tx) error { return insertUsage(tx, record) })
+func (db *stateDB) appendUsage(record requestRecord, attempts ...requestRecord) error {
+	return db.write(func(tx *sql.Tx) error {
+		if err := insertUsage(tx, record); err != nil {
+			return err
+		}
+		if len(attempts) == 0 {
+			attempts = []requestRecord{record}
+		}
+		for _, r := range attempts {
+			if r.AccountID == "" {
+				continue
+			}
+			u, err := loadAccountUsage(tx, r.AccountID)
+			if err != nil {
+				return err
+			}
+			u.add(r)
+			if err := putState(tx, r.AccountID, accountUsageDoc, u); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func insertUsage(tx *sql.Tx, record requestRecord) error {
@@ -55,30 +77,32 @@ type usageSummary struct {
 
 // Read details and totals from the same SQLite snapshot. Requests can finish
 // out of order, so the time window applies to totals, not to the detail limit.
-func (db *stateDB) usageReport(ctx context.Context, since time.Time, limit int) (usageSummary, []requestRecord, error) {
+func (db *stateDB) usageReport(ctx context.Context, since time.Time, limit, offset int) (usageSummary, []requestRecord, int, error) {
 	rows, err := db.QueryContext(ctx, `SELECT payload FROM usage_records ORDER BY id DESC LIMIT ?`, maxUsageRecords)
 	if err != nil {
-		return usageSummary{}, nil, err
+		return usageSummary{}, nil, 0, err
 	}
 	defer rows.Close()
 	recent := make([]requestRecord, 0, limit)
 	var result usageSummary
 	var success, duration int64
-	var speedTotal float64
+	var total int
+	var rateTokens, rateDurationMS int64
 	var cacheInputs, comparableCachedTokens int64
 	var data sql.RawBytes
 	var row requestRecord
 	for rows.Next() {
 		row = requestRecord{}
 		if err := rows.Scan(&data); err != nil {
-			return usageSummary{}, nil, err
+			return usageSummary{}, nil, 0, err
 		}
 		if err := json.Unmarshal(data, &row); err != nil {
-			return usageSummary{}, nil, err
+			return usageSummary{}, nil, 0, err
 		}
-		if len(recent) < limit {
+		if total >= offset && len(recent) < limit {
 			recent = append(recent, row)
 		}
+		total++
 		if row.At.Before(since) {
 			continue
 		}
@@ -92,11 +116,10 @@ func (db *stateDB) usageReport(ctx context.Context, since time.Time, limit int) 
 		}
 		if row.OutputTokens != nil {
 			result.OutputTokens += int64(*row.OutputTokens)
-			// Only streamed requests have a measurable first-output latency. A
-			// non-stream response duration is not a valid token-generation rate.
-			if row.FirstTokenMS != nil && row.DurationMS > *row.FirstTokenMS {
-				seconds := float64(row.DurationMS-*row.FirstTokenMS) / 1000
-				speedTotal += float64(*row.OutputTokens) / seconds
+			// End-to-end TPS includes time to first output and non-streaming requests.
+			if row.DurationMS > 0 {
+				rateTokens += int64(*row.OutputTokens)
+				rateDurationMS += row.DurationMS
 				result.TokenRateSamples++
 			}
 		}
@@ -110,18 +133,18 @@ func (db *stateDB) usageReport(ctx context.Context, since time.Time, limit int) 
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return usageSummary{}, nil, err
+		return usageSummary{}, nil, 0, err
 	}
 	if result.Requests > 0 {
 		result.SuccessRate = float64(success) / float64(result.Requests)
 		result.AverageDurationMS = duration / int64(result.Requests)
 	}
 	if result.TokenRateSamples > 0 {
-		result.AverageTokenRate = speedTotal / float64(result.TokenRateSamples)
+		result.AverageTokenRate = float64(rateTokens) * 1000 / float64(rateDurationMS)
 	}
 	if cacheInputs > 0 {
 		rate := float64(comparableCachedTokens) / float64(cacheInputs)
 		result.CachedTokenRate = &rate
 	}
-	return result, recent, nil
+	return result, recent, total, nil
 }

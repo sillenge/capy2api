@@ -36,7 +36,7 @@ async function runPreview(base, profile) {
       once(chrome, 'exit').then(() => { throw new Error('Chrome 提前退出'); }),
     ]);
     if (result !== 'PASS') throw new Error(result);
-    console.log('✓ 主题与样式、会话清理、设置与开发者模式、邮箱导入、保存令牌直接读取和刷新、批量导入、注册与登录交互、注册测试模式和日志');
+    console.log('✓ 使用情况分页与指标、主题与样式、会话清理、设置与开发者模式、邮箱导入、保存令牌直接读取和刷新、批量导入、注册与登录交互、注册测试模式和日志');
   } finally {
     server.close();
     if (chrome.kill()) await once(chrome, 'exit');

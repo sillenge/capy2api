@@ -28,3 +28,6 @@ tmp/
 # Go build outputs
 /test/__pycache__/
 /bin/
+
+# Docker deployment binary backups
+/backups/

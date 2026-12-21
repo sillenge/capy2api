@@ -5,6 +5,8 @@ const saved = new Map();
 let browserJob;
 let windowPreviews = 0;
 let settings = { heartbeatIntervalSeconds: 60, developerMode: false, loginConcurrency: 5, registrationConcurrency: 1 };
+let accountGroups = ['default', 'vip'];
+let defaultGroup = 'default';
 window.fetch = async (url, { body, signal } = {}) => {
   if (url.startsWith('blob:')) return report(url);
   if (body) writes.push({ url, body: JSON.parse(body) });
@@ -28,6 +30,7 @@ window.fetch = async (url, { body, signal } = {}) => {
     for (const user of JSON.parse(body).users) saved.delete(user.toLowerCase());
     return { ok: true, json: () => ({ ok: true }) };
   }
+  if (url.endsWith('/accounts/existing/failures')) return Response.json({ failures: 1, recent: [{ at: '2026-12-21T10:00:00Z', model: 'model-1', status: 429, durationMs: 80, reason: '请求受限' }] });
   if (url.endsWith('/pools')) return { ok: true, json: () => ({}) };
   if (url === '/admin/api/mailbox-test') {
     if (mailboxReplies.length) return mailboxReplies.shift()(signal);
@@ -44,7 +47,14 @@ window.fetch = async (url, { body, signal } = {}) => {
   }
   if (url.endsWith('/account-groups')) {
     const input = JSON.parse(body);
-    return { ok: true, json: () => input };
+    accountGroups = input.groups;
+    defaultGroup = input.defaultGroup || input.groups[0];
+    return { ok: true, json: () => ({ groups: accountGroups, defaultGroup }) };
+  }
+  if (url.endsWith('/account-groups/delete')) {
+    const { group, mode } = JSON.parse(body);
+    accountGroups = accountGroups.filter(name => name !== group);
+    return { ok: true, json: () => ({ groups: accountGroups, defaultGroup, moved: mode === 'move' ? 1 : 0, deleted: mode === 'delete' ? 1 : 0, revokedKeys: 0 }) };
   }
   if (url.endsWith('/accounts/move')) {
     const { ids } = JSON.parse(body);
@@ -103,7 +113,7 @@ window.fetch = async (url, { body, signal } = {}) => {
     return { ok: true, json: () => job };
   }
   const data = (url.endsWith('/session') || url.endsWith('/login')) ? { authenticated: true, csrf: 'test' }
-    : url.endsWith('/overview') ? { browserTest: true, browserWindow: true, jobs: browserJob ? [browserJob] : [], pools: { registration: { limit: 1, running: 0, queued: 0, threads: [] }, login: { limit: 5, running: 0, queued: 0, threads: [] } }, accounts: [{ id: 'existing', email: 'existing@example.test', group: 'default', passwordSaved: true, mailboxSaved: true, jobId: 'job-log', lastLog: '账号已加入号池' }], keys: [], groups: ['default', 'vip'], defaultGroup: 'default', settings }
+    : url.endsWith('/overview') ? { browserTest: true, browserWindow: true, jobs: browserJob ? [browserJob] : [], pools: { registration: { limit: 1, running: 0, queued: 0, threads: [] }, login: { limit: 5, running: 0, queued: 0, threads: [] } }, accounts: [{ id: 'existing', usage: { inputTokens: 999000000, outputTokens: 1000000, cachedInputTokens: 2500, failures: 1 }, email: 'existing@example.test', group: 'default', passwordSaved: false, mailboxSaved: true, jobId: 'job-log', lastLog: '账号已加入号池' }], keys: [], groups: accountGroups, defaultGroup, settings }
     : { id: 'test', signup: true, state: 'complete' };
   return { ok: true, json: () => data };
 };

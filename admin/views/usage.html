@@ -1,5 +1,13 @@
 <section id="usage-panel" aria-label="使用情况" hidden>
-  <div class="usage-toolbar"><div><h2>最近 24 小时</h2><p class="muted">统计来自实际请求记录；仅展示上游提供的 token 与缓存数据。</p></div><button id="probe-proxies" class="secondary" type="button">探测出口 IP</button></div>
+  <div class="usage-toolbar">
+    <div><h2>最近 24 小时</h2><p class="muted">统计来自实际请求记录；仅展示上游提供的 token 与缓存数据。</p></div>
+    <div class="usage-actions">
+      <button id="probe-proxies" class="secondary" type="button">探测出口 IP</button>
+      <button id="usage-refresh" class="primary" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>刷新
+      </button>
+    </div>
+  </div>
   <div class="metric-grid">
     <article class="metric-card"><span>请求数</span><strong id="usage-requests">—</strong></article>
     <article class="metric-card"><span>成功率</span><strong id="usage-success-rate">—</strong></article>
@@ -7,9 +15,9 @@
     <article class="metric-card"><span>输入 / 输出 token</span><strong id="usage-token-totals">—</strong></article>
     <article class="metric-card"><span>缓存命中 token</span><strong id="usage-cached-tokens">—</strong></article>
     <article class="metric-card"><span>缓存命中率</span><strong id="usage-cache-rate">—</strong><small id="usage-cache-samples"></small></article>
-    <article class="metric-card"><span>输出速度</span><strong id="usage-token-rate">—</strong><small id="usage-token-rate-samples"></small></article>
+    <article class="metric-card"><span>平均 TPS</span><strong id="usage-token-rate">—</strong><small id="usage-token-rate-samples"></small></article>
   </div>
-  <p class="muted usage-note">请求路由会列出该次请求内尝试过的代理。出口 IP 是该代理最近一次手动探测结果，不保证与动态代理的每次实际出口完全一致；未提供缓存统计时会显示“未提供”，不会按 0 计算。输出速度和首响应时间为流式首响应块的估算值，并非逐 token 计时。点击出口探测会访问 api.ipify.org；探测不会自动运行。</p>
+  <p class="muted usage-note">首字指网关收到首段非空流式输出（推理、正文或工具调用）的耗时，不计心跳和空帧。若整段回答在结束时才返回，首字可能与总耗时相同。TPS 按输出 token 数除以总耗时计算。缓存命中率按命中 token 占输入 token 的比例计算，缺失数据以“—”表示。路由列出本次尝试的代理，出口 IP 为最近一次手动探测结果，可能与实际出口不同。仅在点击探测时访问 api.ipify.org。</p>
   <div class="health-grid">
     <article class="health-card"><h3>号池健康度</h3><div id="account-pool-health" class="health-value">等待数据</div><p id="account-pool-detail" class="muted"></p></article>
     <article class="health-card"><h3>IP 代理池健康度</h3><div id="proxy-pool-health" class="health-value">等待数据</div><p id="proxy-pool-detail" class="muted"></p></article>
@@ -22,10 +30,37 @@
     </table></div></div>
   </section>
   <section class="usage-table-section">
-    <h3>请求明细</h3>
-    <div class="table-card"><div class="table-scroll"><table>
-      <thead><tr><th>请求时间</th><th>用户 / 密钥备注</th><th>账号</th><th>模型 / 状态</th><th>使用路由 / 最近探测 IP</th><th>响应时间</th><th>首响应块</th><th>输入 / 缓存 / 输出 token</th><th>输出速度</th></tr></thead>
+    <div class="usage-details-header">
+      <h3>请求明细 <span id="usage-count" class="muted"></span></h3>
+      <div class="usage-pagination" role="group" aria-label="请求明细分页">
+        <label>每页<select id="usage-page-size">
+          <option value="20">20 条</option><option value="50">50 条</option><option value="100">100 条</option>
+        </select></label>
+        <button type="button" class="secondary" id="usage-prev" disabled>上一页</button>
+        <span id="usage-page" aria-live="polite">1 / 1</span>
+        <button type="button" class="secondary" id="usage-next" disabled>下一页</button>
+      </div>
+    </div>
+    <div class="table-card"><div class="table-scroll"><table class="usage-details">
+      <thead><tr><th>请求时间</th><th>用户 / 密钥备注</th><th>账号</th><th>模型 / 状态</th><th>使用路由 / 最近探测 IP</th><th>延迟</th><th>用量</th></tr></thead>
       <tbody id="usage-requests-body"></tbody>
     </table><div id="usage-empty" class="empty" hidden><h2>暂无请求记录</h2><p>收到一次对话请求后，使用明细会显示在这里。</p></div></div></div>
   </section>
+  <template id="usage-metrics">
+    <td>
+      <dl class="usage-latency">
+        <dt>首字</dt><dd class="usage-first"></dd>
+        <dt>总耗时</dt><dd class="usage-duration"></dd>
+        <dt>TPS</dt><dd class="usage-tps"></dd>
+      </dl>
+    </td>
+    <td>
+      <div class="usage-tokens">
+        <span class="usage-input" title="输入 token"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18m-8-8 8 8 8-8"/></svg><span></span></span>
+        <span class="usage-output" title="输出 token"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V3m-8 8 8-8 8 8"/></svg><span></span></span>
+        <span class="usage-cache" title="缓存命中 token"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8.5" ry="3.5"/><path d="M3.5 5v14a8.5 3.5 0 0 0 17 0V5M3.5 12a8.5 3.5 0 0 0 17 0"/></svg><span></span></span>
+        <small class="usage-hit" title="缓存命中率"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="13" r="9"/><circle cx="11" cy="13" r="5"/><path d="M11 13 21 3m-4 4V3l3-2v3h3l-2 3z"/></svg><span></span></small>
+      </div>
+    </td>
+  </template>
 </section>

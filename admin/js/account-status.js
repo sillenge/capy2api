@@ -7,7 +7,7 @@ export function accountStatus(account) {
   if (account.loginStatus === 'cancelled') return { key: 'cancelled', label: '登录已取消', style: 'off', detail };
   if (account.loginStatus === 'logging') return { key: 'logging', label: '登录中', style: 'wait', detail };
   if (!account.enabled) return { key: 'disabled', label: '已停用', style: 'off', detail };
-  if (account.heartbeat === 'unhealthy') return { key: 'unhealthy', label: '心跳异常 · 暂停调度', style: 'off', detail };
+  if (account.heartbeat === 'unhealthy') return { key: 'unhealthy', label: '心跳异常', style: 'wait', detail };
   if (account.cooldownUntil > Date.now()) return { key: 'cooldown', label: '冷却中', style: 'wait', detail };
   if (account.ready) return { key: 'ready', label: '可用', style: '', detail };
   if (account.heartbeat === 'checking') return { key: 'starting', label: '等待心跳', style: 'wait', detail };
@@ -22,11 +22,13 @@ export function filteredAccounts() {
 
 export function renderAccountStatus(cell, account, current) {
   status(cell, current.label, current.style);
-  if (current.detail) {
-    const detail = document.createElement('div');
-    detail.className = 'row-detail';
-    detail.textContent = current.detail;
-    cell.append(detail);
+  const score = account.failScore > 0 ? `失败评分 ${account.failScore}（每 10 分钟 -1）` : '';
+  const detail = [current.detail, score].filter(Boolean).join(' · ');
+  if (detail) {
+    const line = document.createElement('div');
+    line.className = 'row-detail';
+    line.textContent = detail;
+    cell.append(line);
   }
-  cell.title = [current.detail, account.heartbeatCheckedAt && `最近探测：${new Date(account.heartbeatCheckedAt).toLocaleString()}`].filter(Boolean).join('\n');
+  cell.title = [detail, account.heartbeatCheckedAt && `最近探测：${new Date(account.heartbeatCheckedAt).toLocaleString()}`].filter(Boolean).join('\n');
 }

@@ -1,0 +1,14 @@
+<dialog id="group-delete-dialog" aria-labelledby="group-delete-title">
+  <form id="group-delete-form">
+    <div class="dialog-heading"><h2 id="group-delete-title">删除分组</h2><button class="close-button" type="button" data-close="group-delete-dialog" aria-label="关闭">×</button></div>
+    <p id="group-delete-summary" class="muted"></p>
+    <fieldset class="entry-fields" id="group-delete-fields">
+      <label class="demo-choice"><input type="radio" name="group-delete-mode" value="move" checked>把分组内账号移动到另一个分组</label>
+      <label id="group-delete-target-label">目标分组<select id="group-delete-target"></select></label>
+      <label class="demo-choice"><input type="radio" name="group-delete-mode" value="delete">删除分组内所有账号</label>
+      <p class="muted">删除账号会同时删除本地凭据、数据和绑定密钥，且无法恢复；分组内的共享密钥也会一并删除。</p>
+    </fieldset>
+    <p id="group-delete-error" class="error" role="alert"></p>
+    <div class="dialog-footer"><button type="button" class="secondary" data-close="group-delete-dialog">取消</button><button id="group-delete-submit" type="submit" class="primary">删除分组</button></div>
+  </form>
+</dialog>

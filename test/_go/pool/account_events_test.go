@@ -79,9 +79,19 @@ func TestSSETimeoutRecordedAsFailure(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"code":504`) || !strings.Contains(w.Body.String(), "[DONE]") {
 		t.Fatal(w.Body.String())
 	}
-	_, rows, err := f.engine.Store.db.usageReport(t.Context(), time.Time{}, 1)
+	_, rows, _, err := f.engine.Store.db.usageReport(t.Context(), time.Time{}, 1, 0)
 	if err != nil || len(rows) != 1 || rows[0].Status != 504 || rows[0].FirstTokenMS != nil {
 		t.Fatalf("%+v %v", rows, err)
+	}
+	f.engine.waitHeartbeats()
+	f.engine.mu.Lock()
+	defer f.engine.mu.Unlock()
+	state := f.engine.states[rows[0].AccountID]
+	if state.failScore != 1 {
+		t.Fatalf("SSE timeout score = %d, want 1", state.failScore)
+	}
+	if until := time.Until(state.CooldownUntil); until <= 2*time.Minute || until > timeoutCooldown+time.Second {
+		t.Fatalf("SSE timeout cooldown = %s, want about %s", until, timeoutCooldown)
 	}
 }
 
@@ -123,7 +133,7 @@ func TestRegionUnsupportedDoesNotCoolDownAccount(t *testing.T) {
 		} else if w.Code != 400 {
 			t.Fatal(w.Code, body)
 		}
-		_, rows, e := f.engine.Store.db.usageReport(t.Context(), time.Time{}, 1)
+		_, rows, _, e := f.engine.Store.db.usageReport(t.Context(), time.Time{}, 1, 0)
 		if e != nil || len(rows) != 1 || rows[0].Status != 400 || !f.engine.states[rows[0].AccountID].CooldownUntil.IsZero() {
 			t.Fatalf("bad status or cooldown: %+v %v", rows, e)
 		}

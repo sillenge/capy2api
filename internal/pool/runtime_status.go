@@ -29,6 +29,7 @@ type accountStatus struct {
 	Active             int        `json:"active"`
 	Concurrency        int        `json:"concurrency"`
 	CooldownUntil      *time.Time `json:"cooldownUntil"`
+	FailScore          int        `json:"failScore,omitempty"`
 	Error              string     `json:"error"`
 	Heartbeat          string     `json:"heartbeat,omitempty"`
 	HeartbeatCheckedAt string     `json:"heartbeatCheckedAt,omitempty"`
@@ -42,8 +43,10 @@ func (r *runtime) snapshotStatus() runtimeStatus {
 		row := accountStatus{ID: a.ID, Enabled: a.Enabled, Groups: strings.Join(a.Groups, ","), Concurrency: a.MaxConcurrency}
 		if s := r.engine.states[a.ID]; s != nil {
 			row.Running = len(s.children) > 0
-			row.Ready = s.Ready && s.heartbeat.healthy()
+			row.Ready = s.Ready && s.heartbeat.probed()
 			row.Active, row.Error = s.Active, s.Error
+			s.decayScore(time.Now())
+			row.FailScore = s.failScore
 			if s.Ready {
 				switch {
 				case s.heartbeat.checkedAt.IsZero():

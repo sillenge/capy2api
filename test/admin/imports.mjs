@@ -240,6 +240,43 @@ export async function testImports({ test, request, jobUntil, completed, store, m
       const refreshed = (await request('/overview')).value;
       assert.equal(refreshed.defaultGroup, defaultGroup);
       assert.deepEqual(refreshed.groups, [...groups, 'vip']);
+
+      // 删除分组：账号和共享密钥整体移动到目标分组
+      await request('/accounts/move', { ids: [account.id], group: 'vip' });
+      let removal = await request('/account-groups/delete', { group: 'vip', mode: 'move', targetGroup: defaultGroup });
+      assert.deepEqual(removal.value.groups, groups);
+      assert.equal(removal.value.moved, 1);
+      assert.equal(removal.value.deleted, 0);
+      overview = (await request('/overview')).value;
+      assert.equal(overview.accounts.find((item) => item.id === account.id).group, defaultGroup);
+      assert.equal(overview.keys.find((key) => key.id === sharedKey.id).group, defaultGroup);
+      assert.equal(overview.keys.find((key) => key.id === boundKey.id).group, defaultGroup);
+
+      // 删除分组：账号连同绑定密钥一起删除，其他分组的共享密钥不受影响
+      const settled = (state) => ['failed', 'cancelled', 'complete'].includes(state);
+      if (!settled((await request(`/jobs/${job.id}`)).value.state)) {
+        await request(`/jobs/${job.id}/cancel`, {});
+        await until(async () => settled((await request(`/jobs/${job.id}`)).value.state));
+      }
+      await request('/account-groups', { groups: [...groups, 'trash'], defaultGroup });
+      await request('/accounts/move', { ids: [account.id], group: 'trash' });
+      removal = await request('/account-groups/delete', { group: 'trash', mode: 'delete' });
+      assert.equal(removal.value.deleted, 1);
+      assert.equal(removal.value.revokedKeys, 1);
+      assert.equal(removal.value.warnings, undefined);
+      overview = (await request('/overview')).value;
+      assert.equal(overview.accounts.some((item) => item.id === account.id), false);
+      assert.equal(overview.keys.some((key) => key.id === boundKey.id), false);
+      assert.equal(overview.keys.find((key) => key.id === sharedKey.id).group, defaultGroup);
+      assert.equal(fs.existsSync(store.accountDir(account.id)), false);
+      boundKey = null;
+      job = null;
+
+      // 默认分组不能删除，目标分组必须存在，处理方式必须明确
+      await request('/account-groups/delete', { group: defaultGroup, mode: 'move', targetGroup: 'vip' }, { status: 400 });
+      await request('/account-groups/delete', { group: 'missing', mode: 'move', targetGroup: defaultGroup }, { status: 404 });
+      await request('/account-groups/delete', { group: 'missing', mode: 'bogus' }, { status: 400 });
+      await request('/account-groups/delete', { group: 'missing', mode: 'move', targetGroup: 'missing' }, { status: 404 });
     } finally {
       await cleanup();
     }

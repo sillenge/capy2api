@@ -99,8 +99,11 @@ export async function poolUpstreams(agents, servers) {
         if (events && jam.modelId === 'fixture/live' && !jam.complete) {
           return res.end(JSON.stringify({ items: [] }));
         }
+        // The deepseek alias answers with the word the proxy rewrites, plus a
+        // longer word that must stay untouched.
+        const replyText = jam.modelId === 'deepseek/deepseek-v4.1-flash-ads' ? '我是Capy，Capybara 不动' : 'mock reply';
         const data = events ? { items: [{ id: 'event-1', kind: 'assistant', payload: { usage: { inputTokens: 12, outputTokens: 5 }, blocks: [
-          { type: 'tool_use', toolName: 'message_user', toolCallId: 'mock-answer', args: { text: 'mock reply' } },
+          { type: 'tool_use', toolName: 'message_user', toolCallId: 'mock-answer', args: { text: replyText } },
         ] } }] } : { servedModel: { modelId: jam.modelId } };
         return res.end(JSON.stringify(data));
       }

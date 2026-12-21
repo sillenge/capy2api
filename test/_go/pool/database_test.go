@@ -23,6 +23,46 @@ func testState(t *testing.T, dir string) *stateDB {
 	return db
 }
 
+func TestRequireCurrentDBPreventsCreationAndMigration(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, stateDBName)
+	t.Setenv("CAPY_REQUIRE_CURRENT_DB", "1")
+	if db, err := openState(dir); err == nil {
+		db.Close()
+		t.Fatal("replacement created a new pool")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("missing database must stay absent")
+	}
+
+	t.Setenv("CAPY_REQUIRE_CURRENT_DB", "")
+	if err := testState(t, dir).Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAPY_REQUIRE_CURRENT_DB", "1")
+	db := testState(t, dir) // A current database must still open.
+	if _, err := db.Exec("PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if db, err := openState(dir); err == nil {
+		db.Close()
+		t.Fatal("replacement migrated an older database")
+	} else if !strings.Contains(err.Error(), "不允许自动迁移") {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal("replacement modified the old database")
+	}
+}
+
 func TestStateMigrationImportsLegacyDataOnlyOnce(t *testing.T) {
 	dir := t.TempDir()
 	pool := validPoolJSON(t)
@@ -88,7 +128,7 @@ func TestStateMigrationImportsLegacyDataOnlyOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	db = testState(t, dir)
-	_, records, err := db.usageReport(t.Context(), time.Time{}, 10)
+	_, records, _, err := db.usageReport(t.Context(), time.Time{}, 10, 0)
 	if err != nil || len(records) != 1 || !records[0].At.Equal(usage.At) {
 		t.Fatalf("usage import is not idempotent: %v", err)
 	}

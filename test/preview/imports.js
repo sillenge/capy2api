@@ -137,9 +137,10 @@ export async function testPreview(writes) {
   relogin.click();
   await tick();
   check(el('account-dialog').open && el('account-intent').value === 'signin' &&
-    !el('login-password').required && el('login-password').placeholder.includes('已保存旧密码') &&
-    el('login-password-hint').textContent.includes('留空将使用旧密码登录'),
-    '重新登录有保存密码时允许留空并使用旧密码');
+    !el('login-password').required && el('login-password').placeholder.includes('默认密码') &&
+    el('login-password-hint').textContent.includes('注册并登录的账号使用注册时的密码') &&
+    el('login-password-hint').textContent.includes('默认是邮箱密码'),
+    '重新登录留空即复用默认密码');
   el('account-submit').click();
   await tick();
   await tick();

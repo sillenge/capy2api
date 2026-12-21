@@ -1,4 +1,4 @@
-import { $, rowText, action, showError } from './ui.js';
+import { $, formatCount, formatDate, formatTokens, rowText, action, showError } from './ui.js';
 import { filteredAccounts, accountStatus, renderAccountStatus } from './account-status.js';
 import { state } from './state.js';
 import { addBatchCheckbox, renderBatchControls } from './batch.js';
@@ -26,10 +26,57 @@ function syncGroupOptions() {
   move.value = state.groups.includes(previousMove) ? previousMove : state.defaultGroup;
 }
 
+async function showFailures(account) {
+  const { failures, recent = [] } = await api(`/accounts/${encodeURIComponent(account.id)}/failures`);
+  $('account-failure-summary').textContent = `${account.email || account.name} · 累计失败 ${formatCount(failures)} 次，显示最近 ${recent.length} 次`;
+  const list = $('account-failure-list');
+  list.replaceChildren();
+  for (const failure of recent) {
+    const item = document.createElement('li');
+    rowText(item, `${failure.status} · ${failure.reason}`,
+      `${formatDate(failure.at)} · ${failure.model || '未知模型'} · ${formatCount(failure.durationMs)} ms`);
+    list.append(item);
+  }
+  $('account-failure-dialog').showModal();
+}
+
+function renderTotals(element, usage) {
+  const { inputTokens = 0, outputTokens = 0, cachedInputTokens = 0 } = usage;
+  const label = format => `输入 ${format(inputTokens)} · 输出 ${format(outputTokens)} · 缓存 ${format(cachedInputTokens)} · 总量 ${format(inputTokens + outputTokens)}`;
+  element.textContent = label(value => formatTokens(value, 1000));
+  element.title = `${label(formatCount)}（总量为输入加输出，缓存已包含在输入中）`;
+}
+
+function renderAccountUsage(cell, account) {
+  const usage = account.usage || {};
+  const detail = document.createElement('div');
+  detail.className = 'account-usage';
+  renderTotals(detail, usage);
+  if (usage.failures) {
+    action(detail, `失败 ${formatCount(usage.failures)} 次 · 查看详情`, () => showFailures(account), true);
+  } else {
+    detail.append(' · 失败 0 次');
+  }
+  cell.append(detail);
+}
+
+function renderUsageSummary(accounts) {
+  const summary = $('accounts-usage');
+  summary.hidden = !accounts.length;
+  const totals = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, failures: 0 };
+  for (const account of accounts) {
+    for (const key of Object.keys(totals)) totals[key] += account.usage?.[key] ?? 0;
+  }
+  renderTotals(summary, totals);
+  summary.prepend('当前列表累计（token） · ');
+  summary.append(` · 失败 ${formatCount(totals.failures)} 次`);
+}
+
 export function renderAccounts(openAccount) {
   syncGroupOptions();
   $('accounts-body').replaceChildren();
   const visibleAccounts = filteredAccounts();
+  renderUsageSummary(visibleAccounts);
   $('accounts-summary').textContent = state.accounts.length ? `共 ${state.accounts.length} 个账号，当前显示 ${visibleAccounts.length} 个` : '';
   $('accounts-empty').hidden = Boolean(state.accounts.length);
   $('accounts-filter-empty').hidden = !state.accounts.length || Boolean(visibleAccounts.length);
@@ -39,6 +86,7 @@ export function renderAccounts(openAccount) {
     const saved = account.passwordSaved ? '已保存密码' : account.mailboxSaved ? '已保存凭据' : '';
     const emailCell = row.insertCell();
     rowText(emailCell, account.name, `${account.email} · 分组 ${account.group || state.defaultGroup}${saved ? ' · ' + saved : ''}`);
+    renderAccountUsage(emailCell, account);
     if (account.jobId && account.lastLog) {
       const log = document.createElement('button');
       log.type = 'button';
