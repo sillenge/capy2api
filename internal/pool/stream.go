@@ -211,6 +211,7 @@ func (l *lease) rememberTools(ids []string) error {
 	}
 	for _, id := range ids {
 		if id != "" {
+			l.state.toolUntil = now.Add(toolWaitTimeout)
 			l.engine.owners[id] = owner{Hash: l.key.Hash, AccountID: l.state.ID, Epoch: l.state.Epoch, Expires: now.Add(ownerTTL)}
 		}
 	}

@@ -219,6 +219,7 @@ func (q *loginQueue) finish(j *loginJob, state, message string) {
 	}
 	j.input, j.cookie, j.mailbox, j.signupPassword, j.password, j.qr = nil, nil, nil, nil, nil, nil
 	j.accountPassword = ""
+	j.browserAbort = nil
 	// commit() has already enabled and cleared a successful account. All
 	// other terminal states deliberately remain visible on the account row.
 	if state != "complete" && j.view.Method != browserTestMethod {

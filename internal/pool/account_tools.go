@@ -12,6 +12,8 @@ import (
 	"capy-proxy/internal/server"
 )
 
+const toolWaitTimeout = 300 * time.Second
+
 type accountToolRecord struct {
 	invocationID, toolCallID, jamID string
 	result                          chan map[string]any
@@ -45,7 +47,7 @@ func (h *accountToolHub) hold(ctx context.Context, rec *accountToolRecord) map[s
 	case <-ctx.Done():
 		h.drop(rec.invocationID)
 		return map[string]any{"ok": false, "error": "设备端连接已断开"}
-	case <-time.After(300 * time.Second):
+	case <-time.After(toolWaitTimeout):
 		h.drop(rec.invocationID)
 		return map[string]any{"ok": false, "error": "调用方没有在时限内执行该工具"}
 	}

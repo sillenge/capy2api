@@ -76,31 +76,57 @@ func (h *gatewayHandler) authenticate(w http.ResponseWriter, r *http.Request) (*
 	return p, k, true
 }
 
-func (h *gatewayHandler) reserve(w http.ResponseWriter, p *Pool, k Key, body chatBody) *lease {
-	lease, status, message, retry := h.engine.acquire(p, k, body)
-	if status != 0 {
-		if retry > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(retry))
+const warmingMessage = "正在唤醒冷池账号，请稍后重试"
+
+func (h *gatewayHandler) reserve(w http.ResponseWriter, r *http.Request, p *Pool, k Key, body chatBody) *lease {
+	deadline := time.Now().Add(warmWaitTimeout)
+	e := h.engine
+	for {
+		var waiter *warmWaiter
+		e.mu.Lock()
+		lease, status, message, retry := e.acquireLocked(p, k, body)
+		if message == warmingMessage && time.Now().Before(deadline) {
+			waiter = e.enqueueLocked(p, k)
+			if waiter == nil {
+				status, message, retry = 429, "账号唤醒等待队列已满，请稍后重试", 1
+			}
 		}
-		kind := "invalid_request_error"
-		if status == http.StatusTooManyRequests {
-			kind = "rate_limit_error"
-		} else if status >= 500 {
-			kind = "server_error"
+		e.mu.Unlock()
+		if waiter != nil {
+			e.waitWarm(r.Context(), waiter, deadline)
+			if r.Context().Err() != nil {
+				return nil
+			}
+			var ok bool
+			p, k, ok = h.authenticate(w, r)
+			if !ok {
+				return nil
+			}
+			continue
 		}
-		server.OpenAIError(w, status, message, kind)
-		return nil
+		if status != 0 {
+			logEvent("chat_rejected", "status", status, "warmWait", message == warmingMessage)
+			if retry > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(retry))
+			}
+			kind := "invalid_request_error"
+			if status == http.StatusTooManyRequests {
+				kind = "rate_limit_error"
+			} else if status >= 500 {
+				kind = "server_error"
+			}
+			server.OpenAIError(w, status, message, kind)
+			return nil
+		}
+		return lease
 	}
-	return lease
 }
 
 func (h *gatewayHandler) listModels(w http.ResponseWriter, p *Pool, k Key) {
 	// The catalog is local. Check scope without reserving chat capacity.
-	for _, a := range p.Accounts {
-		if a.Enabled && permits(k, a) {
-			h.models.serve(w)
-			return
-		}
+	if p.routing().count(k) != 0 {
+		h.models.serve(w)
+		return
 	}
 	server.OpenAIError(w, http.StatusServiceUnavailable, "此密钥范围内没有已启用的账号", "server_error")
 }
@@ -128,15 +154,16 @@ func (h *gatewayHandler) chat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	lease := h.reserve(w, p, k, body)
+	queued := time.Now()
+	lease := h.reserve(w, r, p, k, body)
 	if lease == nil {
 		return
 	}
-	defer lease.release()
-	h.forwardChat(w, r, lease, p, body, fields)
+	lease.queuedAt = queued
+	h.forwardChat(w, r, lease, body, fields)
 }
 
-const timeoutRetries = 5
+const timeoutRetries = 2
 
 var errAccountTimeout = errors.New("账号会话超时")
 
@@ -178,13 +205,18 @@ const (
 	attemptTimeout
 )
 
-func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lease *lease, p *Pool, body chatBody, fields map[string]json.RawMessage) {
+func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lease *lease, body chatBody, fields map[string]json.RawMessage) {
 	resolvedModel := h.models.resolve(fields["model"])
-	requestStarted := time.Now()
+	requestStarted := lease.queuedAt
+	if requestStarted.IsZero() {
+		requestStarted = time.Now()
+	}
 	record := requestRecord{
+		RequestID: randomHex(12), ScheduleMS: time.Since(requestStarted).Milliseconds(),
 		At: requestStarted.UTC(), KeyID: lease.key.ID, KeyName: valueOr(lease.key.Name, lease.key.ID),
 		AccountID: lease.state.ID, AccountName: valueOr(lease.accountName, lease.state.ID), Model: resolvedModel,
 	}
+	w.Header().Set("X-Capy-Request-ID", record.RequestID)
 	var attempts []requestRecord
 	attemptStarted := requestStarted
 	capture := &statusCaptureWriter{ResponseWriter: w}
@@ -205,8 +237,15 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 			final.DurationMS = time.Since(attemptStarted).Milliseconds()
 			attempts = append(attempts, final)
 		}
-		_ = h.engine.Store.db.appendUsage(record, attempts...)
+		logEvent("chat", "requestId", record.RequestID, "scheduleMs", record.ScheduleMS,
+			"durationMs", record.DurationMS, "firstTokenMs", record.FirstTokenMS, "status", record.Status,
+			"accountAttempts", record.AccountAttempts, "retryBlocked", record.RetryBlocked)
+		if err := h.engine.Store.db.appendUsage(record, attempts...); err != nil {
+			logEvent("usage_write_failed", "requestId", record.RequestID)
+		}
 	}()
+	// Release capacity before serial SQLite usage writes and diagnostics.
+	defer lease.release()
 	scope, scopeErr := prepareToolScope(fields["tools"], fields["tool_choice"], fields["parallel_tool_calls"])
 	if scopeErr != nil {
 		record.FailureReason = "客户端工具声明无效"
@@ -245,17 +284,39 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 	}
 	for attempt := 0; ; attempt++ {
 		attemptStarted = time.Now()
+		record.AccountAttempts = attempt + 1
+		probe := h.engine.breaker.open(attemptStarted)
 		outcome := h.forwardAttempt(w, r, lease, data, scope, &record, requestStarted)
 		if outcome != attemptTimeout {
+			if capture.status == 200 && record.Status < 400 && record.FailureReason == "" && r.Context().Err() == nil {
+				h.engine.breaker.success(requestStarted)
+			}
 			return
 		}
 		excluded[lease.state.ID] = true
 		record.FailureReason = "账号请求超时"
-		if attempt >= timeoutRetries {
+		record.Status = 504
+		if r.Context().Err() != nil {
+			return
+		}
+		blocked := h.engine.breaker.timeout(lease.state.ID, time.Now()) || probe
+		record.RetryBlocked = blocked && attempt < timeoutRetries
+		if attempt >= timeoutRetries || blocked {
 			failTimeout()
 			return
 		}
-		if status, _, _ := h.engine.switchAccount(lease, p, body, excluded); status != 0 {
+		// A long first attempt may outlive an account move or key revocation.
+		current, err := h.engine.Store.Load()
+		if err != nil {
+			failTimeout()
+			return
+		}
+		key, ok := current.keysByHash[lease.key.Hash]
+		if !ok || key.AccountID != lease.key.AccountID || key.Group != lease.key.Group {
+			failTimeout()
+			return
+		}
+		if status, _, _ := h.engine.switchAccount(lease, current, body, excluded); status != 0 {
 			failTimeout()
 			return
 		}
@@ -264,6 +325,8 @@ func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lea
 			Status: 504, DurationMS: time.Since(attemptStarted).Milliseconds(), FailureReason: "账号请求超时，已切换账号",
 		})
 		record.FailureReason = ""
+		record.Status = 0
+		record.requestMetadata = requestMetadata{}
 		record.AccountID = lease.state.ID
 		record.AccountName = valueOr(lease.accountName, lease.state.ID)
 	}
@@ -277,7 +340,13 @@ func isTimeoutError(ctx context.Context, err error) bool {
 	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
-func (h *gatewayHandler) forwardAttempt(w http.ResponseWriter, r *http.Request, lease *lease, data []byte, scope privateToolScope, record *requestRecord, requestStarted time.Time) attemptOutcome {
+func (h *gatewayHandler) forwardAttempt(w http.ResponseWriter, r *http.Request, lease *lease, data []byte, scope privateToolScope, record *requestRecord, requestStarted time.Time) (outcome attemptOutcome) {
+	started := time.Now()
+	defer func() {
+		logEvent("chat_attempt", "requestId", record.RequestID, "attempt", record.AccountAttempts,
+			"account", record.AccountID, "timeout", outcome == attemptTimeout, "cancelled", r.Context().Err() != nil,
+			"durationMs", time.Since(started).Milliseconds(), "metrics", record.Metrics)
+	}()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	watchdog := newAttemptWatchdog(h.engine.answerTimeout(), cancel)
@@ -290,6 +359,8 @@ func (h *gatewayHandler) forwardAttempt(w http.ResponseWriter, r *http.Request, 
 		server.OpenAIError(w, 502, "无法构造账号请求", "server_error")
 		return attemptComplete
 	}
+	upstream.Header.Set("X-Capy-Trace", record.RequestID)
+	upstream.Header.Set("X-Capy-Attempt", strconv.Itoa(record.AccountAttempts))
 	upstream.Header.Set("Content-Type", "application/json")
 	upstream.Header.Set("Authorization", "Bearer "+lease.state.Secret)
 	response, err := h.engine.transport.RoundTrip(upstream)
@@ -311,12 +382,13 @@ func (h *gatewayHandler) forwardAttempt(w http.ResponseWriter, r *http.Request, 
 		return attemptComplete
 	}
 	defer response.Body.Close()
+	defer func() { applyRequestMetadata(record, response.Trailer.Get(usageTrailer)) }()
 	if response.StatusCode == http.StatusGatewayTimeout {
-		// The account is ranked by its failure score, not paused outright.
+		// Read the small private error response so its diagnostic trailer survives.
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 		lease.timeout()
 		return attemptTimeout
 	}
-	defer func() { applyRequestMetadata(record, response.Trailer.Get(usageTrailer)) }()
 	lease.cooldown(response.StatusCode, response.Header.Get("Retry-After"))
 	for _, name := range []string{"Content-Type", "Retry-After"} {
 		if v := response.Header.Get(name); v != "" {
@@ -334,8 +406,15 @@ func (h *gatewayHandler) forwardAttempt(w http.ResponseWriter, r *http.Request, 
 				outputSeen = true
 				watchdog.stop()
 				if record.FirstTokenMS == nil {
-					elapsed := time.Since(requestStarted).Milliseconds()
+					now := time.Now()
+					elapsed := now.Sub(requestStarted).Milliseconds()
 					record.FirstTokenMS = &elapsed
+					// Keep the user-visible total, but score only this attempt.
+					if response.StatusCode == http.StatusOK {
+						h.engine.mu.Lock()
+						lease.state.latency.record(now.Sub(started), now)
+						h.engine.mu.Unlock()
+					}
 				}
 			}
 			err := observe(frame)
@@ -353,7 +432,7 @@ func (h *gatewayHandler) forwardAttempt(w http.ResponseWriter, r *http.Request, 
 				if errors.Is(err, errAccountTimeout) {
 					return attemptTimeout
 				}
-				if watchdog.timedOut() || isTimeoutError(ctx, err) {
+				if !outputSeen && (watchdog.timedOut() || isTimeoutError(ctx, err)) {
 					lease.timeout()
 					return attemptTimeout
 				}

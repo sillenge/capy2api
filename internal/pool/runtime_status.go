@@ -3,6 +3,7 @@ package pool
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,8 @@ type accountStatus struct {
 	ID                 string     `json:"id"`
 	Enabled            bool       `json:"enabled"`
 	Groups             string     `json:"groups"`
+	Dormant            bool       `json:"dormant,omitempty"`
+	Cold               bool       `json:"cold,omitempty"`
 	Running            bool       `json:"running"`
 	Ready              bool       `json:"ready"`
 	Active             int        `json:"active"`
@@ -35,33 +38,63 @@ type accountStatus struct {
 	HeartbeatCheckedAt string     `json:"heartbeatCheckedAt,omitempty"`
 }
 
-func (r *runtime) snapshotStatus() runtimeStatus {
-	r.engine.mu.Lock()
-	defer r.engine.mu.Unlock()
+// Copy only live and standby activity while holding the scheduler lock. The
+// full catalog, timestamp formatting and JSON encoding stay outside it.
+type accountActivity struct {
+	revision             int64
+	cold, running, ready bool
+	active, score        int
+	cooldown, checked    time.Time
+	err, heartbeatErr    string
+}
+
+type statusView struct {
+	pool               *Pool
+	configurationError bool
+	activity           map[string]accountActivity
+}
+
+func (e *Engine) activitySnapshot() map[string]accountActivity {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	out := make(map[string]accountActivity, len(e.states)+len(e.cold))
+	for id, slot := range e.cold {
+		out[id] = accountActivity{revision: slot.revision, cold: true}
+	}
+	for id, s := range e.states {
+		s.decayScore(now)
+		out[id] = accountActivity{revision: s.Revision, running: len(s.children) > 0, ready: s.Ready && !s.Failed && !s.Stopping,
+			active: s.Active, score: s.failScore, cooldown: s.CooldownUntil, checked: s.heartbeat.checkedAt,
+			err: s.Error, heartbeatErr: s.heartbeat.err}
+	}
+	return out
+}
+
+func (r *runtime) snapshotStatus(activity map[string]accountActivity) runtimeStatus {
 	accounts := make([]accountStatus, 0, len(r.pool.Accounts))
 	for _, a := range r.pool.Accounts {
-		row := accountStatus{ID: a.ID, Enabled: a.Enabled, Groups: strings.Join(a.Groups, ","), Concurrency: a.MaxConcurrency}
-		if s := r.engine.states[a.ID]; s != nil {
-			row.Running = len(s.children) > 0
-			row.Ready = s.Ready && s.heartbeat.probed()
-			row.Active, row.Error = s.Active, s.Error
-			s.decayScore(time.Now())
-			row.FailScore = s.failScore
-			if s.Ready {
+		s, exists := activity[a.ID]
+		row := accountStatus{Cold: s.cold, Dormant: a.Enabled && !exists, ID: a.ID, Enabled: a.Enabled, Groups: strings.Join(a.Groups, ","), Concurrency: a.MaxConcurrency}
+		if exists && !s.cold {
+			row.Running = s.running
+			row.Ready = s.ready && !s.checked.IsZero()
+			row.Active, row.Error, row.FailScore = s.active, s.err, s.score
+			if s.ready {
 				switch {
-				case s.heartbeat.checkedAt.IsZero():
+				case s.checked.IsZero():
 					row.Heartbeat = "checking"
-				case s.heartbeat.err != "":
-					row.Heartbeat, row.Error = "unhealthy", s.heartbeat.err
+				case s.heartbeatErr != "":
+					row.Heartbeat, row.Error = "unhealthy", s.heartbeatErr
 				default:
 					row.Heartbeat = "healthy"
 				}
-				if !s.heartbeat.checkedAt.IsZero() {
-					row.HeartbeatCheckedAt = s.heartbeat.checkedAt.UTC().Format(time.RFC3339Nano)
+				if !s.checked.IsZero() {
+					row.HeartbeatCheckedAt = s.checked.UTC().Format(time.RFC3339Nano)
 				}
 			}
-			if !s.CooldownUntil.IsZero() {
-				until := s.CooldownUntil.UTC()
+			if !s.cooldown.IsZero() {
+				until := s.cooldown.UTC()
 				row.CooldownUntil = &until
 			}
 		}
@@ -71,23 +104,26 @@ func (r *runtime) snapshotStatus() runtimeStatus {
 }
 
 func (r *runtime) status() error {
-	status := r.snapshotStatus()
-	// A new wall-clock timestamp alone is not a change worth writing.
+	file := filepath.Join(r.options.Data, runtimeStatusName)
+	info, err := os.Lstat(file)
+	exists := err == nil && info.Mode().IsRegular()
+	view := statusView{r.pool, r.configurationError, r.engine.activitySnapshot()}
+	if exists && len(r.lastStatus) != 0 && view.pool == r.lastView.pool && view.configurationError == r.lastView.configurationError && maps.Equal(view.activity, r.lastView.activity) {
+		return nil
+	}
+	status := r.snapshotStatus(view.activity)
 	data, err := json.Marshal(status)
 	if err != nil {
 		return err
 	}
-	file := filepath.Join(r.options.Data, runtimeStatusName)
-	if bytes.Equal(r.lastStatus, data) {
-		info, err := os.Lstat(file)
-		if err == nil && info.Mode().IsRegular() {
-			return nil
+	// Key-only edits replace the pool but don't change the public status file.
+	if !exists || !bytes.Equal(r.lastStatus, data) {
+		status.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		if err := writePrivateJSON(file, status); err != nil {
+			return err
 		}
+		r.lastStatus = data
 	}
-	status.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	if err := writePrivateJSON(file, status); err != nil {
-		return err
-	}
-	r.lastStatus = data
+	r.lastView = view
 	return nil
 }

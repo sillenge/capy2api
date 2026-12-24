@@ -4,12 +4,13 @@ export const mailboxReplies = [];
 const saved = new Map();
 let browserJob;
 let windowPreviews = 0;
-let settings = { heartbeatIntervalSeconds: 60, developerMode: false, loginConcurrency: 5, registrationConcurrency: 1 };
+let settings = { heartbeatIntervalSeconds: 1800, developerMode: false, loginConcurrency: 5, registrationConcurrency: 1 };
 let accountGroups = ['default', 'vip'];
 let defaultGroup = 'default';
 window.fetch = async (url, { body, signal } = {}) => {
   if (url.startsWith('blob:')) return report(url);
   if (body) writes.push({ url, body: JSON.parse(body) });
+  if (url.endsWith('/accounts/existing/heartbeat')) return { ok: true, json: () => ({ healthy: true, elapsedMs: 42 }) };
   if (url.endsWith('/mailbox-profiles')) return { ok: true, json: () => [...saved.values()] };
   if (url.endsWith('/mailbox-profiles/import')) {
     const profiles = [];
@@ -113,7 +114,7 @@ window.fetch = async (url, { body, signal } = {}) => {
     return { ok: true, json: () => job };
   }
   const data = (url.endsWith('/session') || url.endsWith('/login')) ? { authenticated: true, csrf: 'test' }
-    : url.endsWith('/overview') ? { browserTest: true, browserWindow: true, jobs: browserJob ? [browserJob] : [], pools: { registration: { limit: 1, running: 0, queued: 0, threads: [] }, login: { limit: 5, running: 0, queued: 0, threads: [] } }, accounts: [{ id: 'existing', usage: { inputTokens: 999000000, outputTokens: 1000000, cachedInputTokens: 2500, failures: 1 }, email: 'existing@example.test', group: 'default', passwordSaved: false, mailboxSaved: true, jobId: 'job-log', lastLog: '账号已加入号池' }], keys: [], groups: accountGroups, defaultGroup, settings }
+    : url.endsWith('/overview') ? { browserTest: true, browserWindow: true, jobs: browserJob ? [browserJob] : [], pools: { registration: { limit: 1, running: 0, queued: 0, threads: [] }, login: { limit: 5, running: 0, queued: 0, threads: [] } }, accounts: [{ id: 'existing', enabled: true, ready: true, usage: { inputTokens: 999000000, outputTokens: 1000000, cachedInputTokens: 2500, failures: 1 }, email: 'existing@example.test', group: 'default', passwordSaved: false, mailboxSaved: true, jobId: 'job-log', lastLog: '账号已加入号池' }], keys: [], groups: accountGroups, defaultGroup, settings }
     : { id: 'test', signup: true, state: 'complete' };
   return { ok: true, json: () => data };
 };

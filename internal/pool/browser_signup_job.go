@@ -83,10 +83,14 @@ func (q *loginQueue) runBrowserSignup(ctx context.Context, j *loginJob) error {
 	j.browserReply = nil
 	j.stopBrowserMailbox()
 	cancelled := j.cancelled
+	abortErr := j.browserAbort
 	if err != nil {
 		j.view.State, j.view.Prompt = "working", nil
 	}
 	q.mu.Unlock()
+	if abortErr != nil {
+		err = abortErr
+	}
 	if err != nil && !completed {
 		if registered {
 			err = errors.New("此邮箱可能已经注册，请选择登录已有账号或导入有效会话 cookie")

@@ -51,6 +51,17 @@ export async function testPreview(writes) {
   check(!el('import-register-mode-options').hidden && el('import-register-mode').value === 'cli' &&
     !el('import-register-window').disabled && el('import-register-mode-hint').textContent.includes('命令行模式'),
     '注册模式默认命令行并允许切换到可视化窗口');
+  check(el('import-password-mode').value === 'email' && el('import-custom-password').hidden &&
+    el('import-password-hint').textContent.includes('邮箱密码'),
+    '注册密码默认使用邮箱密码，不显示自定义输入框');
+  change('import-password-mode', 'random');
+  check(el('import-custom-password').hidden && el('import-password-hint').textContent.includes('随机'),
+    '随机密码模式隐藏自定义输入框');
+  change('import-password-mode', 'custom');
+  check(!el('import-custom-password').hidden && el('import-password-hint').textContent.includes('覆盖'),
+    '自己设置模式显示自定义输入框');
+  el('import-password-mode').value = 'email';
+  el('import-password-mode').dispatchEvent(new Event('change'));
   change('import-register-mode', 'window');
   const prefer = el('import-default');
   prefer.click();
@@ -107,6 +118,7 @@ export async function testPreview(writes) {
   check(el('import-mode').value === 'signup' && prefer.checked && !el('import-mode-options').hidden, '下次打开时使用已保存的注册模式');
   check(el('import-register-mode').value === 'cli', '重新打开后注册方式恢复默认命令行');
   source.value = JSON.stringify([{ email: 'json@example.test', mailbox: { password: 'private' } }]);
+  change('import-password-mode', 'custom');
   el('import-password').value = '  example only  ';
   el('import-password').dispatchEvent(new Event('input'));
   submit();
@@ -186,12 +198,34 @@ export async function testPreview(writes) {
   check(writes[beforeMailboxPassword].body.concurrency === 4, '批量注册携带并发线程数');
   el('import-button').click();
   change('import-mode', 'signup');
+  change('import-password-mode', 'custom');
   el('import-password').value = 'explicit-default';
   source.value = 'override@example.test----mailbox-pass';
   submit();
   submit();
   await tick();
   check(writes.at(-1).body.accounts[0].signupPassword === 'explicit-default', '显式填写的默认密码优先于邮箱密码');
+  el('import-button').click();
+  change('import-mode', 'signup');
+  change('import-password-mode', 'random');
+  const beforeRandom = writes.length;
+  const beforeRandomDownloads = downloads;
+  source.value = 'rand-one@example.test----mailbox-pass\nrand-two@example.test';
+  submit();
+  const randomFile = await (await fetch(download.href)).text();
+  const randomRows = randomFile.split('\n').map(row => row.split('\t'));
+  check(popup.open && downloads === beforeRandomDownloads + 1 && randomRows.length === 2 &&
+    randomRows.every(([email, password]) => /^[^@]+@example\.test$/.test(email) && password.length === 16) &&
+    !randomRows.some(([, password]) => password === 'mailbox-pass'),
+    '随机密码模式为全部邮箱生成独立密码并导出');
+  await close(popup.id);
+  submit();
+  await tick();
+  check(writes.length === beforeRandom + 1 && writes.at(-1).url === '/admin/api/account-import-signup' &&
+    writes.at(-1).body.accounts.length === 2 &&
+    writes.at(-1).body.accounts.every(item => randomRows.some(([email, password]) =>
+      email === item.email && password === item.signupPassword)),
+    '随机密码模式不采用邮箱密码');
   document.querySelector('[data-tab="accounts"]').click();
   await tick();
   check([...el('account-group-filter').options].some(option => option.value === 'vip'), '账号分组筛选包含已配置分组');

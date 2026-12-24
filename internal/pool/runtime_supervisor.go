@@ -35,6 +35,14 @@ func (r *runtime) supervise(ctx, probeCtx context.Context, failures <-chan error
 			return err
 		case ev := <-r.events:
 			r.handle(ev)
+			if ev.Type == "tunnel" && ev.Ready {
+				r.scheduleHeartbeats(probeCtx)
+			}
+		case <-r.probeDone:
+			r.scheduleHeartbeats(probeCtx)
+		case <-r.engine.demand:
+			// Coalesce full status file writes on the normal tick during bursts.
+			r.reconcileWorkers()
 		case request := <-r.reloads:
 			if err := r.reconcile(); err != nil {
 				return err
@@ -106,7 +114,10 @@ func (r *runtime) checkDuplicates() error {
 func (r *runtime) startAccount(a Account) {
 	s := &State{ID: a.ID, Revision: a.Revision, Epoch: randomHex(24), Socket: filepath.Join(r.socketDir, randomHex(8)+".sock"), Secret: randomHex(24), StartedAt: time.Now(), Error: "正在启动"}
 	r.engine.mu.Lock()
+	delete(r.engine.cold, a.ID)
+	r.engine.restoreLocked(s)
 	r.engine.states[a.ID] = s
+	r.engine.live = liveIndex{}
 	r.engine.mu.Unlock()
 	if _, _, _, err := loadCredentials(r.engine.Store.db, a.ID); err != nil {
 		r.fault(s, "账号凭据不可用，请重新登录或查看账号日志")
@@ -139,6 +150,7 @@ func (r *runtime) fault(s *State, message string) {
 	s.Failed = true
 	s.Error = message
 	s.RetryAt = time.Now().Add(10 * time.Second)
+	r.engine.notifyLocked(s.ID)
 }
 
 func (r *runtime) handle(ev event) {
@@ -174,7 +186,9 @@ func (r *runtime) handle(ev event) {
 			s.heartbeat.generation++
 			s.heartbeat.checkedAt = time.Time{}
 			s.heartbeat.err = ""
-			s.heartbeat.failures = 0
+			if !ready {
+				s.heartbeat.failures = 0
+			}
 		}
 		s.Ready = ready
 		s.Error = "设备通道正在重连"
@@ -191,31 +205,56 @@ func (r *runtime) stopAccount(s *State) {
 	s.Ready = false
 	r.engine.mu.Unlock()
 	stopChildren(s.children)
+	r.engine.mu.Lock()
 	s.children = nil
+	r.engine.mu.Unlock()
 	os.Remove(s.Socket)
 	os.Remove(s.Socket + ".json")
 }
 
 func (r *runtime) reconcile() error {
+	r.reconcileWorkers()
+	return r.status()
+}
+
+func (r *runtime) reconcileWorkers() {
 	p, err := r.engine.Store.Load()
 	if err != nil {
 		if !r.configurationError {
+			r.engine.mu.Lock()
+			r.engine.notifyLocked("")
+			r.engine.mu.Unlock()
 			fmt.Fprintln(os.Stderr, "号池配置无法读取，新请求将被拒绝。请检查 SQLite 数据库。")
 		}
 		r.configurationError = true
-		return r.status()
+		return
 	}
 	if r.configurationError {
 		fmt.Println("号池配置已恢复")
 	}
 	r.configurationError = false
-	r.pool = p
-	accounts := map[string]Account{}
-	for _, a := range p.Accounts {
-		accounts[a.ID] = a
+	if len(r.lastStatus) == 0 || r.pool == nil || r.pool.MinWarmAccounts != p.MinWarmAccounts || r.pool.MaxWarmAccounts != p.MaxWarmAccounts ||
+		r.pool.MinColdAccounts != p.MinColdAccounts || r.pool.MaxColdAccounts != p.MaxColdAccounts || r.pool.ColdIdleMinutes != p.ColdIdleMinutes {
+		logEvent("pool_limits", "min", p.MinWarmAccounts, "max", p.MaxWarmAccounts, "configured", len(p.Accounts),
+			"minCold", p.MinColdAccounts, "maxCold", p.MaxColdAccounts, "coldIdleMinutes", p.ColdIdleMinutes)
 	}
+	changed := r.pool != p
+	r.pool = p
+	accounts := p.routing().byID
 	var stopping []*State
 	r.engine.mu.Lock()
+	if changed {
+		r.engine.notifyLocked("")
+	}
+	now := time.Now()
+	for id, old := range r.engine.coldScores {
+		expired := old.failures == 0 && !old.cooldown.After(now) && now.Sub(old.scoreAt)/failScoreDecay >= time.Duration(old.score)
+		if a, ok := accounts[id]; expired || !ok || !a.Enabled || a.Revision != old.revision {
+			delete(r.engine.coldScores, id)
+		}
+	}
+	r.engine.trimColdLocked(p, accounts, now)
+	keep, starts := r.engine.warmPlanLocked(p, now)
 	for id, s := range r.engine.states {
 		a, exists := accounts[id]
 		if !s.ServerReady && !s.Failed && time.Since(s.StartedAt) > 15*time.Second {
@@ -224,7 +263,11 @@ func (r *runtime) reconcile() error {
 			s.Error = "账号接口启动超时，请查看账号日志"
 			s.RetryAt = time.Now().Add(10 * time.Second)
 		}
-		if !exists || !a.Enabled || s.Revision != a.Revision || s.Failed {
+		if !keep[id] && !s.Failed && exists && a.Enabled && s.Revision == a.Revision {
+			r.engine.parkLocked(s)
+		}
+		if !keep[id] || !exists || !a.Enabled || s.Revision != a.Revision || s.Failed {
+			s.Ready = false
 			stopping = append(stopping, s)
 		}
 	}
@@ -242,16 +285,21 @@ func (r *runtime) reconcile() error {
 		a, exists := accounts[s.ID]
 		if !exists || !a.Enabled || a.Revision != s.Revision || !time.Now().Before(s.RetryAt) {
 			delete(r.engine.states, s.ID)
+			r.engine.live = liveIndex{}
+			r.engine.notifyLocked(s.ID)
+			if !keep[s.ID] && !s.Failed && exists && a.Enabled && s.Revision == a.Revision {
+				r.engine.standbyLocked(p, a, time.Now())
+			}
 		}
 	}
 	r.engine.mu.Unlock()
-	for _, a := range p.Accounts {
+	for _, a := range starts {
 		r.engine.mu.Lock()
 		exists := r.engine.states[a.ID] != nil
 		r.engine.mu.Unlock()
 		if a.Enabled && !exists {
 			r.startAccount(a)
+			logEvent("pool_warm", "account", a.ID)
 		}
 	}
-	return r.status()
 }

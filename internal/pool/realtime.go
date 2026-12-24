@@ -54,6 +54,7 @@ func (c *capyClient) streamJam(ctx context.Context, jamID string) <-chan realtim
 
 func (c *capyClient) readRealtime(ctx context.Context, endpoint, jamID string, out chan<- realtimeDelta) {
 	dialer := websocket.Dialer{Proxy: http.ProxyFromEnvironment, HandshakeTimeout: 10 * time.Second}
+	dialStarted := time.Now()
 	conn, resp, err := dialer.DialContext(ctx, endpoint, http.Header{"Origin": {"https://capy.ai"}})
 	if err != nil {
 		if resp != nil {
@@ -62,6 +63,8 @@ func (c *capyClient) readRealtime(ctx context.Context, endpoint, jamID string, o
 		return
 	}
 	defer conn.Close()
+	connected := time.Since(dialStarted).Milliseconds()
+	telemetryFromContext(ctx).update(func(m *attemptMetrics) { m.WSConnectedMS = &connected })
 	conn.SetReadLimit(1 << 20)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -104,7 +107,13 @@ func (c *capyClient) readRealtime(ctx context.Context, endpoint, jamID string, o
 			continue
 		}
 		delta := message.parse(frame.Delta.Event)
-		if delta.text == "" {
+		if frame.Delta.Event.Type == "tool-call" {
+			if delta.text != "" {
+				delta.kind = "message_final"
+			} else {
+				delta.kind = "tool_ready"
+			}
+		} else if delta.text == "" {
 			continue
 		}
 		select {

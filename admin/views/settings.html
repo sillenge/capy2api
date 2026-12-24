@@ -2,11 +2,36 @@
   <form id="settings-form">
     <fieldset class="entry-fields" id="settings-fields">
       <div class="setting-row">
+        <div><label for="min-warm">热池下限（账号数）</label>
+          <p class="muted">默认常驻 10 个。超过下限的账号空闲 10 分钟后可转入冷池，冷池不运行设备进程。</p></div>
+        <input id="min-warm" type="number" min="1" step="1" value="10" required>
+      </div>
+      <div class="setting-row">
+        <div><label for="max-warm">热池上限（账号数）</label>
+          <p class="muted">默认最多 30 个，按需唤醒。下调时等待在途请求、工具调用和心跳结束，不删除账号。</p></div>
+        <input id="max-warm" type="number" min="1" step="1" value="30" required>
+      </div>
+      <div class="setting-row">
+        <div><label for="min-cold">冷池补充下限（每组）</label>
+          <p class="muted">默认 2 个。仅在共享请求需要热池补位且本组待命数不超过此值时补充。设为 0 表示用完再补。</p></div>
+        <input id="min-cold" type="number" min="0" step="1" value="2" required>
+      </div>
+      <div class="setting-row">
+        <div><label for="max-cold">冷池上限（每组）</label>
+          <p class="muted">默认 10 个。补充时从休眠账号中按优先级选入，不启动进程或探测心跳。</p></div>
+        <input id="max-cold" type="number" min="1" step="1" value="10" required>
+      </div>
+      <div class="setting-row">
+        <div><label for="cold-idle">冷池待命超时（分钟）</label>
+          <p class="muted">默认 30 分钟。到期后转入休眠，保留账号和冷却限制。空闲时不自动补充。</p></div>
+        <input id="cold-idle" type="number" min="1" max="10080" step="1" value="30" required>
+      </div>
+      <div class="setting-row">
         <div>
           <label for="heartbeat-interval">账号心跳间隔（秒）</label>
-          <p id="heartbeat-help" class="muted">建议保留默认的 60 秒。探测失败的账号会暂停接收新请求，恢复后自动回池。</p>
+          <p id="heartbeat-help" class="muted">默认 1800 秒（30 分钟），按就绪账号数错开探测。连续失败 5 次后停用账号。</p>
         </div>
-        <input id="heartbeat-interval" type="number" min="1" max="86400" step="1" value="60" required aria-describedby="heartbeat-help">
+        <input id="heartbeat-interval" type="number" min="1" max="86400" step="1" value="1800" required aria-describedby="heartbeat-help">
       </div>
       <div class="setting-row">
         <div>

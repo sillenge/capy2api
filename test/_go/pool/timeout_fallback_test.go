@@ -232,7 +232,7 @@ func TestFailScoreRanksAccountsAndDecays(t *testing.T) {
 	lease.release()
 }
 
-func TestGatewayTimeoutRetriesFiveTimes(t *testing.T) {
+func TestGatewayTimeoutRetriesTwice(t *testing.T) {
 	ids := []string{"a1", "a2", "a3", "a4", "a5", "a6"}
 	var mu sync.Mutex
 	var calls []string
@@ -245,7 +245,7 @@ func TestGatewayTimeoutRetriesFiveTimes(t *testing.T) {
 		mu.Lock()
 		calls = append(calls, id)
 		mu.Unlock()
-		if id != "a6" {
+		if id != "a3" {
 			w.WriteHeader(http.StatusGatewayTimeout)
 			io.WriteString(w, `{"error":{"message":"timeout","code":504}}`)
 			return
@@ -260,8 +260,8 @@ func TestGatewayTimeoutRetriesFiveTimes(t *testing.T) {
 	mu.Lock()
 	got := append([]string(nil), calls...)
 	mu.Unlock()
-	if len(got) != 6 {
-		t.Fatalf("attempts = %v, want one initial attempt plus five retries", got)
+	if len(got) != 3 {
+		t.Fatalf("attempts = %v, want one initial attempt plus two retries", got)
 	}
 	seen := map[string]bool{}
 	for _, id := range got {
@@ -377,8 +377,8 @@ func TestGatewayStreamingNoResponseTimeoutFailsOver(t *testing.T) {
 
 func TestTimeoutConfigurationDefaults(t *testing.T) {
 	f := newGateway(t, nil)
-	if timeoutRetries != 5 {
-		t.Fatalf("timeout retries = %d, want 5", timeoutRetries)
+	if timeoutRetries != 2 {
+		t.Fatalf("timeout retries = %d, want 2", timeoutRetries)
 	}
 	if defaultResponseTimeout != 38*time.Second || f.engine.answerTimeout() != 38*time.Second {
 		t.Fatalf("response timeout = %s, want 38s", f.engine.answerTimeout())
@@ -476,7 +476,7 @@ func TestTimeoutRetryUsesHighestPriorityAccount(t *testing.T) {
 	}
 }
 
-func TestGatewayTimeoutReturnsErrorAfterFiveRetries(t *testing.T) {
+func TestGatewayTimeoutReturnsErrorAfterTwoRetries(t *testing.T) {
 	ids := []string{"a1", "a2", "a3", "a4", "a5", "a6", "a7"}
 	var mu sync.Mutex
 	var calls []string
@@ -498,13 +498,13 @@ func TestGatewayTimeoutReturnsErrorAfterFiveRetries(t *testing.T) {
 	mu.Lock()
 	got := append([]string(nil), calls...)
 	mu.Unlock()
-	if strings.Join(got, ",") != "a1,a2,a3,a4,a5,a6" {
-		t.Fatalf("attempt accounts = %v, want one initial attempt plus five retries", got)
+	if strings.Join(got, ",") != "a1,a2,a3" {
+		t.Fatalf("attempt accounts = %v, want one initial attempt plus two retries", got)
 	}
 	f.engine.waitHeartbeats()
 	f.engine.mu.Lock()
 	defer f.engine.mu.Unlock()
-	for _, id := range []string{"a1", "a2", "a3", "a4", "a5", "a6"} {
+	for _, id := range []string{"a1", "a2", "a3"} {
 		if score := f.engine.states[id].failScore; score != 1 {
 			t.Fatalf("timed-out account %s score = %d, want 1", id, score)
 		}

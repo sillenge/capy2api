@@ -105,6 +105,10 @@ func (db *stateDB) readMailbox(q stateQueries, scope, name string, value any) er
 	if err := readState(q, scope, name, &record); err != nil {
 		return err
 	}
+	return db.openMailbox(scope, name, record, value)
+}
+
+func (db *stateDB) openMailbox(scope, name string, record sealedMailbox, value any) error {
 	plain, err := db.mailboxVault.Open(nil, nil, record.Sealed, []byte(name+"\x00"+scope))
 	if err != nil {
 		return errors.New("邮箱记录解密失败")

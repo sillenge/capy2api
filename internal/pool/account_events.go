@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,7 +34,7 @@ type chatResult struct {
 
 func (a *accountServer) follow(ctx context.Context, jamID, model string, scope privateToolScope, cursor map[string]bool, sse *accountSSE) (chatResult, error) {
 	if sse == nil {
-		return a.pollJam(ctx, jamID, model, scope, cursor, nil)
+		return a.pollJam(ctx, jamID, model, scope, cursor, nil, nil)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -47,10 +48,12 @@ func (a *accountServer) follow(ctx context.Context, jamID, model string, scope p
 		result chatResult
 		err    error
 	}
+	started := time.Now()
+	activity := &pollActivity{wake: make(chan struct{}, 1)}
 	done := make(chan outcome, 1)
 	progress := make(chan string)
 	go func() {
-		result, err := a.pollJam(ctx, jamID, model, scope, cursor, progress)
+		result, err := a.pollJam(ctx, jamID, model, scope, cursor, progress, activity)
 		done <- outcome{result, err}
 	}()
 	// Wait for the first status check before forwarding speculative deltas.
@@ -70,35 +73,90 @@ func (a *accountServer) follow(ctx context.Context, jamID, model string, scope p
 		case d, ok := <-deltas:
 			if !ok {
 				live, deltas = nil, nil
+				activity.immediate()
 				continue
+			}
+			if d.kind == "tool_ready" {
+				activity.immediate()
+				continue
+			}
+			if activity.last.Swap(time.Since(started).Milliseconds()+1) == 0 {
+				telemetryFromContext(ctx).update(func(m *attemptMetrics) {
+					if m.FirstDeltaMS == 0 {
+						m.FirstDeltaMS = time.Since(started).Milliseconds()
+					}
+				})
 			}
 			switch d.kind {
 			case "reasoning-delta":
 				sse.chunk(map[string]any{"reasoning_content": d.text}, "")
 			case "text-delta":
 				sse.content(d.text)
-			case "message_user":
+			case "message_user", "message_final":
 				sse.snapshot(d.text)
+				if d.kind == "message_final" {
+					activity.immediate()
+				}
 			}
 		}
 	}
 }
 
-func (a *accountServer) pollJam(ctx context.Context, jamID, model string, scope privateToolScope, cursor map[string]bool, progress chan<- string) (chatResult, error) {
+type pollActivity struct {
+	last atomic.Int64
+	wake chan struct{}
+}
+
+func (p *pollActivity) immediate() {
+	p.last.Store(0)
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
+func pollDelay(elapsed time.Duration, live, pendingTool bool) time.Duration {
+	switch {
+	case pendingTool:
+		return 400 * time.Millisecond
+	case live:
+		return 3 * time.Second
+	case elapsed < 2*time.Second:
+		return 400 * time.Millisecond
+	case elapsed < 5*time.Second:
+		return 800 * time.Millisecond
+	case elapsed < 15*time.Second:
+		return 1500 * time.Millisecond
+	default:
+		return 2500 * time.Millisecond
+	}
+}
+
+func (a *accountServer) pollJam(ctx context.Context, jamID, model string, scope privateToolScope, cursor map[string]bool, progress chan<- string, activity *pollActivity) (chatResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, a.timeout)
 	defer cancel()
 	var emptySince time.Time
+	started := time.Now()
+	telemetry := telemetryFromContext(ctx)
+	var wake <-chan struct{}
+	if activity != nil {
+		wake = activity.wake
+	}
 	for {
 		if ctx.Err() != nil {
 			return chatResult{}, ctx.Err()
 		}
 		// Read the state first. A failure can land between the two requests;
 		// its committed error event is more specific than runStatus=failed.
+		pollStart := time.Now()
+		telemetry.update(func(m *attemptMetrics) { m.PollCount++ })
 		jam, _, err := a.capy.getJam(ctx, jamID)
 		if err != nil {
+			telemetry.update(func(m *attemptMetrics) { m.PollMS += time.Since(pollStart).Milliseconds() })
 			return chatResult{}, err
 		}
 		events, _, err := a.capy.events(ctx, jamID, 300)
+		telemetry.update(func(m *attemptMetrics) { m.PollMS += time.Since(pollStart).Milliseconds() })
 		if err != nil {
 			return chatResult{}, err
 		}
@@ -129,6 +187,14 @@ func (a *accountServer) pollJam(ctx context.Context, jamID, model string, scope 
 		switch status {
 		case "error", "failed", "cancelled", "canceled":
 			return chatResult{}, fmt.Errorf("上游对话已终止（%s）", status)
+		}
+		if len(fresh) > 0 {
+			telemetry.update(func(m *attemptMetrics) {
+				if m.FirstEventMS == nil {
+					elapsed := time.Since(started).Milliseconds()
+					m.FirstEventMS = &elapsed
+				}
+			})
 		}
 		collected := collectCapy(fresh)
 		served := stringAt(jam, "servedModel", "modelId")
@@ -197,8 +263,18 @@ func (a *accountServer) pollJam(ctx context.Context, jamID, model string, scope 
 				return chatResult{}, ctx.Err()
 			}
 		}
-		if err := sleepContext(ctx, 400*time.Millisecond); err != nil {
-			return chatResult{}, err
+		elapsed := time.Since(started)
+		live := false
+		if activity != nil {
+			last := activity.last.Load()
+			live = last > 0 && elapsed.Milliseconds()-last < 3000
+		}
+		delay := pollDelay(elapsed, live, pendingTool || terminal)
+		select {
+		case <-ctx.Done():
+			return chatResult{}, ctx.Err()
+		case <-wake:
+		case <-time.After(delay):
 		}
 	}
 }

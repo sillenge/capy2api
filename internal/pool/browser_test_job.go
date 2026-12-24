@@ -16,10 +16,14 @@ import (
 
 const browserTestMethod = "browser-test"
 
+func mayBePlaceholder(account Account) bool {
+	return !account.Enabled && (account.LoginStatus == accountLoginFailed || account.LoginStatus == accountLoginCancelled)
+}
+
 // A failed first login leaves a placeholder. A failed re-login, however,
 // does not erase the account's previously committed authorization.
 func signupPlaceholder(db *stateDB, account Account) (bool, error) {
-	if account.Enabled || (account.LoginStatus != accountLoginFailed && account.LoginStatus != accountLoginCancelled) {
+	if !mayBePlaceholder(account) {
 		return false, nil
 	}
 	exists, err := stateExists(db, account.ID, authDoc)
@@ -204,13 +208,18 @@ func (q *loginQueue) runBrowserTest(ctx context.Context, j *loginJob) {
 		q.mu.Unlock()
 		<-mailDone
 	}
+	q.mu.Lock()
+	abortErr := j.browserAbort
+	q.mu.Unlock()
 	if err != nil && !registered && !completed {
 		q.mu.Lock()
 		j.browserReply = nil
 		j.stopBrowserMailbox()
 		j.view.State, j.view.Prompt = "working", nil
 		status, reason := "failed", err.Error()
-		if ctx.Err() != nil {
+		if abortErr != nil {
+			status, reason = "failed", abortErr.Error()
+		} else if ctx.Err() != nil {
 			status, reason = "cancelled", "任务已取消"
 		}
 		j.closeBrowserStep(status, reason)
@@ -229,6 +238,8 @@ func (q *loginQueue) runBrowserTest(ctx context.Context, j *loginJob) {
 		}
 	}
 	switch {
+	case abortErr != nil:
+		state, detail = "failed", abortErr.Error()
 	case j.cancelled || q.ctx.Err() != nil:
 		state, detail = "cancelled", "浏览器测试已取消"
 	case err != nil && !registered && !completed:

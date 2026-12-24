@@ -47,15 +47,17 @@ func (db *stateDB) writeAccountMailbox(q stateQueries, scope string, mailbox *ma
 	return db.putMailbox(q, scope, mailboxDoc, record)
 }
 
+type accountPasswordFields struct {
+	AccountPassword string `json:"accountPassword"`
+	MailboxPassword string `json:"password"`
+}
+
 // defaultAccountPassword returns the password used for the next re-login.
 // Direct password logins store the Capy password; registration logins store
 // the registration password. Older registrations may only have the mailbox
 // password, which was the default Capy password, so it is used as a fallback.
 func (db *stateDB) defaultAccountPassword(q stateQueries, scope string) (string, error) {
-	var record struct {
-		AccountPassword string `json:"accountPassword"`
-		MailboxPassword string `json:"password"`
-	}
+	var record accountPasswordFields
 	if err := db.readMailbox(q, scope, mailboxDoc, &record); err != nil {
 		return "", err
 	}

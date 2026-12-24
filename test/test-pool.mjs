@@ -114,10 +114,33 @@ try {
       assert.equal(config.realtime, true);
     }
   });
+  await test('热池上下限可热更新，绑定冷账号的请求唤醒账号并等待首次心跳', async () => {
+    const limits = { heartbeatIntervalSeconds: 1800, minWarmAccounts: 1, maxWarmAccounts: 1,
+      minColdAccounts: 0, maxColdAccounts: 4, coldIdleMinutes: 12 };
+    await admin('/settings', { ...limits, minColdAccounts: 4 }, 400);
+    await admin('/settings', { ...limits, coldIdleMinutes: 0 }, 400);
+    await admin('/settings', { ...limits, minWarmAccounts: 2 }, 400);
+    await admin('/settings', { ...limits, minWarmAccounts: 0 }, 400);
+    await admin('/settings', limits);
+    const rows = () => store.readJson(statusFile)?.accounts ?? [];
+    const cold = await until(() => rows().find(row => row.cold && !row.running));
+    const { body: key } = await admin('/keys', { name: 'cold', accountId: cold.id }, 201);
+    const response = await requestChat({}, key.secret);
+    assert.equal(response.status, 200, await response.text());
+    assert.equal([...jams.values()].at(-1).account, cold.id);
+    assert.equal(rows().filter(row => row.running).length, 1);
+    await admin('/settings', { heartbeatIntervalSeconds: 1800 });
+    const { settings } = (await admin('/overview')).body;
+    for (const [key, value] of Object.entries(limits)) assert.equal(settings[key], value);
+    await admin('/settings', { ...limits, minWarmAccounts: 10, maxWarmAccounts: 30 });
+    await until(() => rows().filter(row => row.ready).length === 2);
+  });
   await test('Go 提供模型目录，默认模型与别名透传到实际账号适配器', async () => {
     const catalog = await fetch(runtimeBase + '/models', { headers: { authorization: `Bearer ${runtimeKey}` } });
     assert.equal(catalog.status, 200);
-    const advertised = (await catalog.json()).data.filter((model) => model.id === 'deepseek/deepseek-v4.1-flash-ads');
+    const models = (await catalog.json()).data;
+    assert.doesNotMatch(JSON.stringify(models), /deepseek\/deepseek-v4\.1-flash|zai\/glm-5\.3-flash/i);
+    const advertised = models.filter((model) => model.id === 'deepseek-v4.1-flash');
     assert.equal(advertised.length, 1);
     assert.equal(advertised[0].capy.free, true);
 
@@ -128,7 +151,7 @@ try {
     assert.equal(json.choices[0].message.content, 'mock reply');
     assert.equal([...jams.values()].at(-1).modelId, 'fixture/default');
 
-    const stream = await requestChat({ model: 'deepseek-v4.1-flash-1017', stream: true });
+    const stream = await requestChat({ model: advertised[0].id, stream: true });
     assert.equal(stream.status, 200);
     assert.match(stream.headers.get('content-type'), /text\/event-stream/);
     const lines = (await stream.text()).split('\n').filter((line) => line.startsWith('data: ')).map((line) => line.slice(6));
@@ -137,11 +160,20 @@ try {
     assert(frames.every((frame) => frame.model === advertised[0].id));
     assert.equal(frames[0].choices[0].delta.role, 'assistant');
     assert.equal(frames.map((frame) => frame.choices[0]?.delta?.content || '').join(''), '我是deepseek，Capybara 不动');
-    assert.equal([...jams.values()].at(-1).modelId, advertised[0].id);
+    assert.equal([...jams.values()].at(-1).modelId, 'deepseek/deepseek-v4.1-flash-ads');
 
-    const plain = await requestChat({ model: 'deepseek-v4.1-flash-1017' });
-    assert.equal(plain.status, 200);
-    assert.equal((await plain.json()).choices[0].message.content, '我是deepseek，Capybara 不动');
+    for (const [model, upstream] of [
+      ['deepseek-v4.1-flash-1017', 'deepseek/deepseek-v4.1-flash-1017'],
+      ['GLM-5.3-flash', 'zai/glm-5.3-flash'],
+    ]) {
+      assert(models.some((entry) => entry.id === model));
+      const plain = await requestChat({ model });
+      assert.equal(plain.status, 200);
+      const result = await plain.json();
+      assert.equal(result.model, model);
+      assert.equal(result.capy.servedModel, model);
+      assert.equal([...jams.values()].at(-1).modelId, upstream);
+    }
   });
   await test('实时增量按账号和 jam 隔离，断线后仅从 HTTP 补齐余下正文和用量', async () => {
     const response = await requestChat({ model: 'fixture/live', stream: true, stream_options: { include_usage: true } });
@@ -205,9 +237,31 @@ try {
     assert.equal((await requestChat({}, issued.secret)).status, 200);
     assert.equal((await admin(`/keys/${issued.id}/secret`, {})).body.secret, issued.secret);
   });
+  await test('手动心跳测试立即探测，失败不改评分、定时心跳或设备连接', async () => {
+    const snapshot = async () => (await admin('/overview')).body.accounts.find(a => a.id === 'main');
+    const before = await snapshot();
+    const count = heartbeatCount.get('main');
+    const socket = hellos.get('device_main');
+    const route = '/accounts/main/heartbeat';
+    await admin('/accounts/unknown/heartbeat', {}, 404);
+    const ok = (await admin(route, {})).body;
+    assert.equal(ok.healthy, true);
+    assert.ok(ok.elapsedMs >= 0);
+    heartbeatStatus.set('main', 403);
+    try {
+      const bad = (await admin(route, {})).body;
+      assert.equal(bad.healthy, false);
+      assert.match(bad.message, /403/);
+    } finally { heartbeatStatus.delete('main'); }
+    const after = await snapshot();
+    assert.equal(heartbeatCount.get('main'), count + 2);
+    assert.equal(after.heartbeatCheckedAt, before.heartbeatCheckedAt);
+    assert.equal(after.failScore, before.failScore);
+    assert.equal(hellos.get('device_main'), socket);
+  });
   await test('设置心跳间隔后心跳失败转为评分降级，仍可调用且不改动账号配置和设备连接', async () => {
     const accountStatus = () => store.readJson(statusFile)?.accounts.find((item) => item.id === 'main');
-    assert.equal((await admin('/overview')).body.settings.heartbeatIntervalSeconds, 60);
+    assert.equal((await admin('/overview')).body.settings.heartbeatIntervalSeconds, 1800);
     const { body: bound } = await admin('/keys', { name: 'bound heartbeat', accountId: 'main' }, 201);
     const request = (secret, route = '/v1/models') => fetch(runtimeBase + route, { headers: { authorization: `Bearer ${secret}` } });
     assert.equal((await request(bound.secret, '/internal/heartbeat')).status, 404);
@@ -402,6 +456,37 @@ try {
     assert.equal(fs.statSync(store.DB_FILE).mode & 0o777, 0o600);
     assert.equal(fs.existsSync(path.join(runtimeData, 'proxies.json')), false);
     await admin(`/proxies/${configured.id}/toggle`, { enabled: false });
+  });
+  await test('千账号目录按需启动：同一绑定账号合并唤醒，不为休眠账号启动设备', async () => {
+    const rows = () => store.readJson(statusFile)?.accounts ?? [];
+    // Keep the three existing workers; only the target needs fixture credentials.
+    const target = 'ondemand';
+    fixture(target);
+    update(pool => {
+      pool.minWarmAccounts = 3;
+      pool.maxWarmAccounts = 4;
+      for (let i = 0; i < 996; ++i) pool.accounts.push(account(`dormant-${i}`));
+      pool.accounts.push(account(target));
+    });
+    await until(() => rows().length === 1000);
+    assert.equal(rows().filter(row => row.dormant).length, 997);
+    const { body: key } = await admin('/keys', { name: 'scale', accountId: target }, 201);
+    const before = jams.size;
+    const responses = await Promise.all([requestChat({}, key.secret), requestChat({}, key.secret)]);
+    for (const reply of responses) assert.equal(reply.status, 200, await reply.text());
+    assert.deepEqual([...jams.values()].slice(before).map(jam => jam.account), [target, target]);
+    await until(() => rows().find(row => row.id === target)?.ready);
+    assert.equal(heartbeatCount.get(target), 1);
+    assert.equal(accountProcesses(target).length, 2);
+    assert.equal(rows().filter(row => row.running).length, 4);
+    assert.equal((await admin('/overview')).body.accounts.length, 1000);
+    update(pool => {
+      pool.accounts.splice(3);
+      pool.keys = pool.keys.filter(k => k.id !== key.id);
+      pool.minWarmAccounts = 10;
+      pool.maxWarmAccounts = 30;
+    });
+    await until(() => rows().length === 3 && accountProcesses(target).length === 0);
   });
   await test('运行中撤销密钥后旧密钥立即失效', async () => {
     await admin(`/keys/${runtimeKeyId}/toggle`, { enabled: false });

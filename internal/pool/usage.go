@@ -10,16 +10,20 @@ import (
 const maxUsageRecords = 10000
 
 type requestRecord struct {
-	At            time.Time `json:"at"`
-	KeyID         string    `json:"keyId"`
-	KeyName       string    `json:"keyName"`
-	AccountID     string    `json:"accountId"`
-	AccountName   string    `json:"accountName"`
-	Model         string    `json:"model,omitempty"`
-	Status        int       `json:"status"`
-	DurationMS    int64     `json:"durationMs"`
-	FirstTokenMS  *int64    `json:"firstTokenMs,omitempty"`
-	FailureReason string    `json:"failureReason,omitempty"`
+	RequestID       string    `json:"requestId,omitempty"`
+	ScheduleMS      int64     `json:"scheduleMs,omitempty"`
+	AccountAttempts int       `json:"accountAttempts,omitempty"`
+	RetryBlocked    bool      `json:"retryBlocked,omitempty"`
+	At              time.Time `json:"at"`
+	KeyID           string    `json:"keyId"`
+	KeyName         string    `json:"keyName"`
+	AccountID       string    `json:"accountId"`
+	AccountName     string    `json:"accountName"`
+	Model           string    `json:"model,omitempty"`
+	Status          int       `json:"status"`
+	DurationMS      int64     `json:"durationMs"`
+	FirstTokenMS    *int64    `json:"firstTokenMs,omitempty"`
+	FailureReason   string    `json:"failureReason,omitempty"`
 	requestMetadata
 }
 

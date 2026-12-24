@@ -72,12 +72,39 @@ export async function copy(value, fallback) {
   }
 }
 
+const countFormat = new Intl.NumberFormat();
 export function formatCount(value) {
-  return value == null ? '—' : new Intl.NumberFormat().format(value);
+  return value == null ? '—' : countFormat.format(value);
 }
 
 export function formatTokens(count, threshold = 100000) {
   if (count >= 1e9) return `${(count / 1e9).toFixed(1)}B`;
   if (count >= 1e6) return `${(count / 1e6).toFixed(1)}M`;
   return count >= threshold ? `${(count / 1000).toFixed(1)}k` : formatCount(count);
+}
+
+// Overview refreshes every five seconds. Keep unchanged rows (and their focus,
+// selection and handlers) in place; never attach snapshot data to the DOM.
+const rowVersions = new WeakMap();
+export function syncRows(body, records, extra, render) {
+  const previous = new Map(Array.from(body.rows, row => [rowVersions.get(row)?.id, row]));
+  let cursor = body.firstElementChild;
+  for (const record of records) {
+    const version = JSON.stringify([record, extra(record)]);
+    let row = previous.get(record.id);
+    if (!row || rowVersions.get(row).version !== version) {
+      const next = document.createElement('tr');
+      render(next, record);
+      rowVersions.set(next, { id: record.id, version });
+      if (row) {
+        if (cursor === row) cursor = next;
+        row.replaceWith(next);
+      }
+      row = next;
+    }
+    if (row !== cursor) body.insertBefore(row, cursor);
+    else cursor = cursor.nextElementSibling;
+    previous.delete(record.id);
+  }
+  for (const row of previous.values()) row.remove();
 }

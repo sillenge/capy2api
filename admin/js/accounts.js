@@ -1,4 +1,4 @@
-import { $, formatCount, formatDate, formatTokens, rowText, action, showError } from './ui.js';
+import { $, formatCount, formatDate, formatTokens, rowText, action, showError, syncRows } from './ui.js';
 import { filteredAccounts, accountStatus, renderAccountStatus } from './account-status.js';
 import { state } from './state.js';
 import { addBatchCheckbox, renderBatchControls } from './batch.js';
@@ -6,6 +6,42 @@ import { openKey } from './keys.js';
 import { toggleAction } from './table-actions.js';
 import { showJobHistory } from './job-history.js';
 import { api } from './api.js';
+
+let heartbeatTest;
+
+function heartbeatAction(actions, cell, account, openAccount) {
+  const test = heartbeatTest?.session === state.csrf ? heartbeatTest : null;
+  const current = test?.id === account.id;
+  if (current) {
+    const line = document.createElement('div');
+    line.className = 'row-detail';
+    line.setAttribute('role', 'status');
+    line.textContent = test.busy ? test.message : `${test.time} ${test.message}`;
+    cell.append(line);
+  }
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'text-button';
+  button.disabled = Boolean(test?.busy) || !account.enabled || (!account.ready && account.heartbeat !== 'checking');
+  button.textContent = current && test.busy ? '测试中…' : '心跳测试';
+  button.title = '立即检查账号会话，不影响定时心跳和失败评分';
+  button.addEventListener('click', async () => {
+    const run = { id: account.id, session: state.csrf, busy: true, message: '正在测试心跳…' };
+    heartbeatTest = run;
+    renderAccounts(openAccount);
+    try {
+      const result = await api(`/accounts/${account.id}/heartbeat`, {});
+      run.message = `手动测试：${result.healthy ? '正常' : result.message}（${result.elapsedMs} ms）`;
+    } catch (error) {
+      run.message = `手动测试：${error.message}`;
+    } finally {
+      run.time = new Date().toLocaleTimeString();
+      run.busy = false;
+      if (state.csrf === run.session) renderAccounts(openAccount);
+    }
+  });
+  actions.append(button);
+}
 
 async function openAccountLog(account) {
   if (!account.jobId) return;
@@ -74,14 +110,16 @@ function renderUsageSummary(accounts) {
 
 export function renderAccounts(openAccount) {
   syncGroupOptions();
-  $('accounts-body').replaceChildren();
   const visibleAccounts = filteredAccounts();
   renderUsageSummary(visibleAccounts);
   $('accounts-summary').textContent = state.accounts.length ? `共 ${state.accounts.length} 个账号，当前显示 ${visibleAccounts.length} 个` : '';
   $('accounts-empty').hidden = Boolean(state.accounts.length);
   $('accounts-filter-empty').hidden = !state.accounts.length || Boolean(visibleAccounts.length);
-  for (const account of visibleAccounts) {
-    const row = $('accounts-body').insertRow();
+  const test = heartbeatTest?.session === state.csrf ? heartbeatTest : null;
+  // Cooldown expiry and manual probe results can change independent of the API snapshot.
+  const extra = account => [accountStatus(account).key, state.defaultGroup, test?.busy,
+    test?.id === account.id ? [test.message, test.time] : null];
+  syncRows($('accounts-body'), visibleAccounts, extra, (row, account) => {
     addBatchCheckbox(row, 'accounts', account);
     const saved = account.passwordSaved ? '已保存密码' : account.mailboxSaved ? '已保存凭据' : '';
     const emailCell = row.insertCell();
@@ -112,7 +150,8 @@ export function renderAccounts(openAccount) {
     } else {
       action(actions, '重新登录', () => openAccount(account.id));
     }
+    if (manageable) heartbeatAction(actions, cell, account, openAccount);
     if (manageable) toggleAction(actions, 'accounts', account);
-  }
+  });
   renderBatchControls('accounts');
 }

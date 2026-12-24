@@ -157,10 +157,17 @@ export function renderUsage() {
         detail.textContent = `${route.name || route.id}${route.egressIP ? ` · ${route.egressIP}（最近探测）` : ' · IP 未探测'}`;
         const meta = document.createElement('div');
         meta.className = 'row-detail';
-        meta.textContent = `${route.attempts} 次尝试 · ${route.failures} 次失败`;
+        meta.textContent = `HTTP ${route.attempts} 次 · 传输失败 ${route.failures} 次`;
         routesCell.append(detail, meta);
       }
     } else routesCell.textContent = '—';
+    if (request.accountAttempts) {
+      const info = document.createElement('div');
+      info.className = 'row-detail';
+      info.textContent = `换号 ${request.accountAttempts - 1} 次 · 末次轮询 ${request.metrics?.pollCount || '—'} 次${request.retryBlocked ? ' · 重试熔断' : ''}`;
+      info.title = `请求 ID：${request.requestId} · 调度 ${request.scheduleMs ?? 0}ms · 创建对话 ${request.metrics?.createJamMs ? request.metrics.createJamMs + 'ms' : '—'}`;
+      routesCell.append(info);
+    }
     renderMetrics(row, request);
   }
 }

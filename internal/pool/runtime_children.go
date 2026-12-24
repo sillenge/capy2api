@@ -13,11 +13,14 @@ import (
 )
 
 type event struct {
-	state  *State
-	role   string
-	Type   string `json:"type"`
-	Ready  bool   `json:"ready"`
-	exited bool
+	state     *State
+	role      string
+	RequestID string         `json:"requestId"`
+	Attempt   string         `json:"attempt"`
+	Metrics   attemptMetrics `json:"metrics"`
+	Type      string         `json:"type"`
+	Ready     bool           `json:"ready"`
+	exited    bool
 }
 
 type child struct {
@@ -78,6 +81,10 @@ func (r *runtime) launch(state *State, role string, env []string, stdout, stderr
 		for scanner.Scan() {
 			var ev event
 			if json.Unmarshal(scanner.Bytes(), &ev) == nil {
+				if ev.Type == "chat_interrupted" && role == "account" {
+					logEvent("chat_interrupted", "requestId", ev.RequestID, "account", state.ID, "attempt", ev.Attempt, "metrics", ev.Metrics)
+					continue
+				}
 				ev.state = state
 				ev.role = role
 				r.send(ev)
@@ -105,7 +112,9 @@ func (r *runtime) launchAccount(s *State, role string) error {
 	env := overrides(os.Environ(), map[string]string{"CAPY_RELAY_DATA": directory, "CAPY_CONFIG_FILE": s.Socket + ".json", "CAPY_LISTEN_SOCKET": s.Socket, "CAPY_RELAY_SOCKET": s.Socket, "CAPY_WORKTREE_ROOT": filepath.Join(directory, "worktrees"), stateDBEnv: r.engine.Store.db.path, accountEnv: s.ID})
 	c, err := r.launch(s, role, env, log, log)
 	if err == nil {
+		r.engine.mu.Lock()
 		s.children = append(s.children, c)
+		r.engine.mu.Unlock()
 	}
 	return err
 }

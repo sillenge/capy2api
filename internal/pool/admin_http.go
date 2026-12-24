@@ -57,6 +57,7 @@ func registerAccountRoutes(register registerAdminRoute, a *admin) {
 	register(http.MethodGet, "accounts/{id}/failures", withRecordID(a.accountFailures))
 	register(http.MethodPost, "accounts/batch", func(w http.ResponseWriter, r *http.Request) error { return a.batchRecords(w, r, true) })
 	register(http.MethodPost, "accounts/{id}/toggle", withRecordID(a.toggleAccount))
+	register(http.MethodPost, "accounts/{id}/heartbeat", withRecordID(a.testHeartbeat))
 	register(http.MethodPost, "account-login", a.enqueueLogin)
 	register(http.MethodPost, "account-import", a.importAccounts)
 	register(http.MethodPost, "account-groups", a.updateAccountGroups)
@@ -194,6 +195,8 @@ func (a *admin) logout(w http.ResponseWriter, r *http.Request) error {
 
 func (p *Pool) adminSettings() map[string]any {
 	return map[string]any{
+		"minColdAccounts": p.MinColdAccounts, "maxColdAccounts": p.MaxColdAccounts, "coldIdleMinutes": p.ColdIdleMinutes,
+		"minWarmAccounts": p.MinWarmAccounts, "maxWarmAccounts": p.MaxWarmAccounts,
 		"heartbeatIntervalSeconds": p.HeartbeatIntervalSeconds, "developerMode": p.DeveloperMode,
 		"loginConcurrency": p.LoginConcurrency, "registrationConcurrency": p.RegistrationConcurrency,
 	}
@@ -212,10 +215,12 @@ func (a *admin) requireDeveloperMode() error {
 
 func (a *admin) updateSettings(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		HeartbeatIntervalSeconds int
-		DeveloperMode            *bool // Older clients only update the heartbeat interval.
-		LoginConcurrency         *int
-		RegistrationConcurrency  *int
+		MinColdAccounts, MaxColdAccounts, ColdIdleMinutes *int
+		MinWarmAccounts, MaxWarmAccounts                  *int
+		HeartbeatIntervalSeconds                          int
+		DeveloperMode                                     *bool // Older clients only update the heartbeat interval.
+		LoginConcurrency                                  *int
+		RegistrationConcurrency                           *int
 	}
 	if err := readInput(w, r, inputLimit, &in); err != nil {
 		return err
@@ -231,6 +236,27 @@ func (a *admin) updateSettings(w http.ResponseWriter, r *http.Request) error {
 	}
 	var settings map[string]any
 	if err := a.engine.Store.Edit(func(p *Pool) error {
+		if in.MinColdAccounts != nil {
+			p.MinColdAccounts = *in.MinColdAccounts
+		}
+		if in.MaxColdAccounts != nil {
+			p.MaxColdAccounts = *in.MaxColdAccounts
+		}
+		if in.ColdIdleMinutes != nil {
+			p.ColdIdleMinutes = *in.ColdIdleMinutes
+		}
+		if !p.validColdLimits() {
+			return reject(400, coldLimitsError)
+		}
+		if in.MinWarmAccounts != nil {
+			p.MinWarmAccounts = *in.MinWarmAccounts
+		}
+		if in.MaxWarmAccounts != nil {
+			p.MaxWarmAccounts = *in.MaxWarmAccounts
+		}
+		if !p.validWarmLimits() {
+			return reject(400, "热池上下限须满足 1 ≤ 下限 ≤ 上限")
+		}
 		p.HeartbeatIntervalSeconds = in.HeartbeatIntervalSeconds
 		if in.DeveloperMode != nil {
 			p.DeveloperMode = *in.DeveloperMode

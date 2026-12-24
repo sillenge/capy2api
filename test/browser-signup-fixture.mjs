@@ -29,14 +29,14 @@ export async function browserSignupFixture(root, temp, listen) {
           const render = html => { document.body.innerHTML = html; };
           const show = () => {
             if (stage === 0) {
-              render('<main><h1>Who is this workspace for</h1><button type="button" id="just-me" role="radio" aria-checked="false">Just me</button><button type="button" id="team" role="radio" aria-checked="false">My team</button><button type="button" id="next" disabled>Continue</button></main>');
+              render('<main><h1>Who is this workspace for</h1><div role="radiogroup"><button type="button" id="just-me" role="radio" aria-checked="false"><span><span>Just me</span><span>Your repos, your plan</span></span><span></span></button><button type="button" id="team" role="radio" aria-checked="false"><span><span>My team</span><span>Shared threads and reviews</span></span><span></span></button></div><div class="actions"><button type="button" id="next" disabled>Continue <span>↵</span></button></div></main>');
               document.getElementById('just-me').onclick = () => {
                 document.getElementById('just-me').setAttribute('aria-checked', 'true');
                 document.getElementById('next').disabled = false;
               };
               document.getElementById('next').onclick = () => { stage = 1; show(); };
             } else if (stage === 1) {
-              render('<main><h1>What should we call you?</h1><input id="workspace-name" type="text"><button type="button" id="next" disabled>Continue</button></main>');
+              render('<main><h1>What should we call you?</h1><input id="workspace-name" type="text"><div class="actions"><button type="button" id="next" disabled>Continue <span>↵</span></button></div></main>');
               const input = document.getElementById('workspace-name');
               const next = document.getElementById('next');
               input.oninput = () => { next.disabled = !input.value.trim(); };
@@ -44,13 +44,13 @@ export async function browserSignupFixture(root, temp, listen) {
                 fetch('/name/' + encodeURIComponent(input.value)).finally(() => { stage = 2; show(); });
               };
             } else if (stage === 2) {
-              render('<main><h1>Bring a model subscription</h1><button type="button" id="next">Continue</button></main>');
+              render('<main><h1>Bring a model subscription</h1><div class="actions"><button type="button" id="next">Continue <span>↵</span></button></div></main>');
               document.getElementById('next').onclick = () => { stage = 3; show(); };
             } else if (stage === 3) {
-              render('<main><h1>Connect GitHub</h1><button type="button" id="skip">Skip</button></main>');
+              render('<main><h1>Connect GitHub</h1><div class="actions"><button type="button" id="skip">Skip <span>↵</span></button></div></main>');
               document.getElementById('skip').onclick = () => { stage = 4; show(); };
             } else {
-              render('<main><h1>A few things worth turning on</h1><button type="button" id="next">Continue</button></main>');
+              render('<main><h1>A few things worth turning on</h1><div class="actions"><button type="button" id="next">Continue <span>↵</span></button></div></main>');
               document.getElementById('next').onclick = () => {
                 fetch('/workspace-created').finally(() => {
                   render('<main><h1>Welcome</h1></main>');

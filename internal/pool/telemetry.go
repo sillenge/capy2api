@@ -26,7 +26,20 @@ type tokenUsage struct {
 	CachedInputTokens *int `json:"cachedInputTokens,omitempty"`
 }
 
+type attemptMetrics struct {
+	WSConnectedMS *int64 `json:"wsConnectedMs,omitempty"`
+	FirstEventMS  *int64 `json:"firstAssistantEventMs,omitempty"`
+	CreateMS      int64  `json:"createJamMs"`
+	PollCount     int    `json:"pollCount"`
+	PollMS        int64  `json:"pollMs"`
+	HTTPRequests  int    `json:"httpRequests"`
+	HTTP429       int    `json:"http429"`
+	HTTP5xx       int    `json:"http5xx"`
+	FirstDeltaMS  int64  `json:"firstDeltaMs,omitempty"`
+}
+
 type requestMetadata struct {
+	Metrics attemptMetrics `json:"metrics"`
 	tokenUsage
 	Routes []proxyRouteUse `json:"routes,omitempty"`
 }
@@ -54,6 +67,7 @@ func (t *requestTelemetry) addRoute(route proxyRouteUse, failed bool, elapsed ti
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.metadata.Metrics.HTTPRequests++
 	index, ok := t.indexes[route.ID]
 	if !ok {
 		if len(t.metadata.Routes) >= 32 {
@@ -72,6 +86,15 @@ func (t *requestTelemetry) addRoute(route proxyRouteUse, failed bool, elapsed ti
 	if entry.EgressIP == "" {
 		entry.EgressIP = route.EgressIP
 	}
+}
+
+func (t *requestTelemetry) update(fn func(*attemptMetrics)) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	fn(&t.metadata.Metrics)
 }
 
 func (t *requestTelemetry) setUsage(usage tokenUsage) {

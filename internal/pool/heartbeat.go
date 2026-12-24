@@ -5,13 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"sort"
 	"time"
 )
 
 const (
-	heartbeatParallelism = 8
-	heartbeatTimeout     = 10 * time.Second
+	heartbeatTimeout = 10 * time.Second
 	// Consecutive failed probes indicate that the stored login is no longer valid.
 	heartbeatFailureLimit = 5
 )
@@ -27,51 +25,106 @@ type heartbeatState struct {
 func (h heartbeatState) healthy() bool { return !h.checkedAt.IsZero() && h.err == "" }
 func (h heartbeatState) probed() bool  { return !h.checkedAt.IsZero() }
 
-// Called by the supervisor after reconciliation. I/O runs outside the runtime
-// loop so a slow provider cannot delay process events or config reloads.
+// A slow startup probe must not hold every other cold start behind it.
+// Periodic probes still use the original serial spacing and per-state guard.
+const maxInitialProbes = 3
+
 func (r *runtime) scheduleHeartbeats(ctx context.Context) {
 	if r.configurationError || ctx.Err() != nil {
 		return
 	}
-	now := time.Now()
-	interval := time.Duration(r.pool.HeartbeatIntervalSeconds) * time.Second
-	r.engine.mu.Lock()
-	defer r.engine.mu.Unlock()
-	available := heartbeatParallelism - r.heartbeatActive
-	if available <= 0 {
-		return
-	}
-	var due []*State
-	for _, a := range r.pool.Accounts {
-		s := r.engine.states[a.ID]
-		if a.Enabled && s != nil && s.Revision == a.Revision && s.Ready && !s.Failed && !s.Stopping && !s.heartbeat.inFlight &&
-			(s.heartbeat.checkedAt.IsZero() || now.Sub(s.heartbeat.checkedAt) >= interval) {
-			due = append(due, s)
+	e := r.engine
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for e.initialProbes < maxInitialProbes {
+		now := time.Now()
+		s := r.nextHeartbeat(now)
+		if s == nil {
+			return
+		}
+		initial := !s.heartbeat.probed()
+		if initial {
+			e.initialProbes++
+		} else {
+			if e.heartbeatActive || e.initialProbes > 0 {
+				return
+			}
+			e.heartbeatActive = true
+		}
+		r.lastHeartbeatStart = now
+		s.heartbeat.inFlight = true
+		r.heartbeatWG.Add(1)
+		go r.runHeartbeat(ctx, s, s.heartbeat.generation, initial)
+		if !initial {
+			return
 		}
 	}
-	// Service the oldest samples first so frequently checked accounts cannot
-	// starve the rest of the pool when probe concurrency is saturated.
-	sort.SliceStable(due, func(i, j int) bool { return due[i].heartbeat.checkedAt.Before(due[j].heartbeat.checkedAt) })
-	for _, s := range due[:min(len(due), available)] {
-		s.heartbeat.inFlight = true
-		generation := s.heartbeat.generation
-		r.heartbeatActive++
-		r.heartbeatWG.Add(1)
-		go func() {
-			defer r.heartbeatWG.Done()
-			message := r.engine.probeHeartbeat(ctx, s)
-			r.engine.mu.Lock()
-			r.heartbeatActive--
-			r.engine.mu.Unlock()
-			if ctx.Err() == nil {
-				r.engine.finishHeartbeat(s, generation, message)
-			} else {
-				r.engine.mu.Lock()
-				s.heartbeat.inFlight = false
-				r.engine.mu.Unlock()
-			}
-		}()
+}
+
+func (r *runtime) runHeartbeat(ctx context.Context, s *State, generation uint64, initial bool) {
+	defer r.heartbeatWG.Done()
+	e := r.engine
+	message := e.probeHeartbeat(ctx, s)
+	if ctx.Err() == nil {
+		e.finishHeartbeat(s, generation, message)
+	} else {
+		e.mu.Lock()
+		s.heartbeat.inFlight = false
+		e.mu.Unlock()
 	}
+	e.mu.Lock()
+	if initial {
+		e.initialProbes--
+	} else {
+		e.heartbeatActive = false
+	}
+	e.mu.Unlock()
+	if initial {
+		select {
+		case r.probeDone <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Caller holds Engine.mu. Explicit wake requests take the next free probe slot.
+func (r *runtime) nextHeartbeat(now time.Time) *State {
+	interval := time.Duration(r.pool.HeartbeatIntervalSeconds) * time.Second
+	ready := 0
+	var oldest, initial *State
+	for _, row := range r.engine.liveLocked(r.pool).all {
+		s := row.s
+		if !s.Ready || s.Failed || s.Stopping {
+			continue
+		}
+		ready++
+		if s.heartbeat.inFlight {
+			continue
+		}
+		if !s.heartbeat.probed() {
+			if r.engine.wake[row.a.ID].After(now) {
+				return s
+			}
+			if initial == nil {
+				initial = s
+			}
+			continue
+		}
+		if oldest == nil || s.heartbeat.checkedAt.Before(oldest.heartbeat.checkedAt) {
+			oldest = s
+		}
+	}
+	if initial != nil {
+		return initial
+	}
+	if oldest == nil || now.Sub(oldest.heartbeat.checkedAt) < interval {
+		return nil
+	}
+	// Recompute spacing on each tick so pool and interval changes take effect live.
+	if now.Sub(r.lastHeartbeatStart) < interval/time.Duration(ready) {
+		return nil
+	}
+	return oldest
 }
 
 func (e *Engine) probeHeartbeat(ctx context.Context, s *State) string {
@@ -129,6 +182,9 @@ func (e *Engine) finishHeartbeatScore(s *State, generation uint64, message strin
 		e.mu.Unlock()
 		return
 	}
+	if !s.heartbeat.probed() {
+		e.notifyLocked(s.ID)
+	}
 	s.heartbeat.checkedAt = now
 	s.heartbeat.err = message
 	if message == "" {
@@ -143,7 +199,7 @@ func (e *Engine) finishHeartbeatScore(s *State, generation uint64, message strin
 	failed := s.heartbeat.failures >= heartbeatFailureLimit
 	e.mu.Unlock()
 	if failed {
-		e.failLoginForHeartbeat(s.ID, message)
+		e.failLoginForHeartbeat(s.ID, s.Revision, message)
 	}
 }
 
@@ -181,7 +237,7 @@ func (e *Engine) triggerTimeoutHeartbeatMode(s *State, addScore bool) {
 	}()
 }
 
-func (e *Engine) failLoginForHeartbeat(id, reason string) {
+func (e *Engine) failLoginForHeartbeat(id string, revision int64, reason string) {
 	if e.Store == nil || e.Store.db == nil {
 		return
 	}
@@ -192,7 +248,7 @@ func (e *Engine) failLoginForHeartbeat(id, reason string) {
 			if account.ID != id {
 				continue
 			}
-			if !account.Enabled && account.LoginStatus == accountLoginFailed {
+			if account.Revision != revision || !account.Enabled {
 				return nil
 			}
 			account.Enabled = false

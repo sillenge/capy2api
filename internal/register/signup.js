@@ -21,14 +21,27 @@ function signupStep({ step, site, bootstrap, account, code }) {
   const text = el => norm(el.innerText || el.textContent || el.value || '');
   const bodyText = norm(document.body?.innerText || '');
   const otpSelector = 'input[autocomplete="one-time-code"],input[name="code"],input[id^="code-field"],input[data-input-otp],input.cl-otpCodeFieldInput';
+  const actionableSelector = 'button,[role="button"],[role="radio"],[role="option"],a[href],label,input[type="submit"],input[type="button"],select,textarea';
   const findControl = labels => {
     const wanted = labels.map(norm);
     const candidates = [...document.querySelectorAll('button,[role="button"],[role="radio"],[role="option"],label,a[href],input[type="submit"],input[type="button"],li,div,span')]
       .filter(el => enabled(el) && getComputedStyle(el).pointerEvents !== 'none')
       .filter(el => !(el.tagName === 'A' && el.href && new URL(el.href, location.href).origin !== location.origin));
+    const actions = candidates.filter(el => el.matches(actionableSelector));
+    for (const target of wanted) {
+      const exact = actions.find(el => text(el) === target);
+      if (exact) return exact;
+    }
     for (const target of wanted) {
       const exact = candidates.find(el => text(el) === target);
       if (exact) return exact;
+    }
+    // Continue/Skip are wrapped in layout divs with identical text. Always
+    // prefer the actionable control over its wrapper, otherwise clicking the
+    // wrapper does nothing and the flow appears stuck on the current step.
+    for (const target of wanted) {
+      const partial = actions.filter(el => text(el).startsWith(target) || text(el).includes(target));
+      if (partial.length) return partial.sort((a, b) => text(a).length - text(b).length)[0];
     }
     for (const target of wanted) {
       const partial = candidates.filter(el => text(el).startsWith(target) || text(el).includes(target));
@@ -37,6 +50,7 @@ function signupStep({ step, site, bootstrap, account, code }) {
     return null;
   };
   const clickControl = el => {
+    el = el.closest('button,[role="button"],[role="radio"],[role="option"],a[href],label,input[type="submit"],input[type="button"]') || el;
     el.focus();
     el.click();
   };

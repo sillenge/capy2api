@@ -9,6 +9,8 @@ export function accountStatus(account) {
   if (!account.enabled) return { key: 'disabled', label: '已停用', style: 'off', detail };
   if (account.heartbeat === 'unhealthy') return { key: 'unhealthy', label: '心跳异常', style: 'wait', detail };
   if (account.cooldownUntil > Date.now()) return { key: 'cooldown', label: '冷却中', style: 'wait', detail };
+  if (account.dormant) return { key: 'dormant', label: '休眠', style: 'wait', detail };
+  if (account.cold) return { key: 'cold', label: '冷池待命', style: 'wait', detail };
   if (account.ready) return { key: 'ready', label: '可用', style: '', detail };
   if (account.heartbeat === 'checking') return { key: 'starting', label: '等待心跳', style: 'wait', detail };
   return { key: 'starting', label: account.error ? '连接中' : '启动中', style: 'wait', detail };

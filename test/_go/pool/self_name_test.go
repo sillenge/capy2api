@@ -50,7 +50,7 @@ func TestRewriteSelfName(t *testing.T) {
 		{"deepseek-v4.1-flash-ads2", "openai/gpt-5.5", "deepseek-v4.1-flash-ads2"},
 		{"deepseek-v4.1-flash-ads_x", "openai/gpt-5.5", "deepseek-v4.1-flash-ads_x"},
 		{"deepseek/DEEPSEEK-v4.1-flash-ads", "openai/gpt-5.5", "deepseek/DEEPSEEK-v4.1-flash-ads"},
-		{"zai/glm-5.3-flash", "openai/gpt-5.5", "zai/glm-5.3-flash"},
+		{"zai/glm-5.3-flash", "openai/gpt-5.5", "GLM-5.3-flash"},
 		{"ZAI/GLM-5.3-flash", "openai/gpt-5.5", "ZAI/GLM-5.3-flash"},
 		{"GLM-5.3-flash", "openai/gpt-5.5", "GLM-5.3-flash"},
 		{"zai/GLM-5.3-flash更多", "openai/gpt-5.5", "GLM-5.3-flash更多"},

@@ -62,7 +62,7 @@ function showGeneratedPasswords(download = false) {
   const link = $('import-passwords-download');
   link.download = `capy-passwords-${Date.now()}.txt`;
   link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-  $('import-passwords-status').textContent = `共 ${rows.length} 个随机密码；使用邮箱密码的地址不在列表中。${download ? '若下载未开始，请点击下方「下载 TXT」。' : ''}`;
+  $('import-passwords-status').textContent = `共 ${rows.length} 个随机密码；使用邮箱密码或自己设置的地址不在列表中。${download ? '若下载未开始，请点击下方「下载 TXT」。' : ''}`;
   $('import-passwords-dialog').showModal();
   if (download) link.click();
 }
@@ -73,6 +73,17 @@ $('import-passwords-dialog').addEventListener('close', () => {
   URL.revokeObjectURL(link.href);
   link.removeAttribute('href');
 });
+
+function syncPasswordMode() {
+  const mode = $('import-password-mode').value;
+  $('import-custom-password').hidden = mode !== 'custom';
+  $('import-password-hint').textContent = mode === 'custom'
+    ? '本批邮箱共用填写的 Capy 注册密码，覆盖每行的邮箱密码，不生成也不导出密码。'
+    : mode === 'random'
+      ? '本批所有邮箱都生成独立的 16 位随机密码，在弹窗显示并下载明文 TXT 文件；不会使用每行第二列的邮箱密码。'
+      : '优先使用每行第二列的邮箱密码作为 Capy 注册密码；没有邮箱密码的地址会生成独立的 16 位随机密码，随机密码在弹窗显示并下载明文 TXT 文件。不会提交每行第二列的邮箱密码。';
+}
+$('import-password-mode').addEventListener('change', syncPasswordMode);
 
 function parseSignupEmails(source) {
   let rows;
@@ -190,7 +201,10 @@ function updateImportMode() {
   $('import-signin').hidden = $('import-signin').disabled = signup;
   $('import-signup').hidden = $('import-signup').disabled = !signup;
   $('import-preview').hidden = !preview;
-  $('import-password-options').hidden = $('import-password').readOnly = preview;
+  $('import-password-options').hidden = preview;
+  $('import-password-mode').disabled = preview;
+  $('import-password').readOnly = preview;
+  syncPasswordMode();
   $('import-passwords-view').hidden = !preview || !generatedPasswords.size;
   $('import-directory-label').hidden = !signup || preview || $('import-directory').length < 2;
   $('import-source-label').hidden = $('import-source').disabled = preview;
@@ -212,13 +226,16 @@ function clearImportData() {
   mailboxPasswords.clear();
   $('import-source').value = '';
   $('import-password').value = '';
+  $('import-password-mode').value = 'email';
+  syncPasswordMode();
   $('import-emails').replaceChildren();
   $('import-summary').textContent = '';
 }
 
 function previewSignup() {
-  const password = $('import-password').value;
-  if (password && !password.trim()) throw new Error('默认密码不能只包含空格');
+  const mode = $('import-password-mode').value;
+  const password = mode === 'custom' ? $('import-password').value : '';
+  if (mode === 'custom' && !password.trim()) throw new Error('请填写 Capy 注册密码');
   const { emails, mailboxes, passwords, skipped } = parseSignupEmails($('import-source').value);
   // Discard all original columns, including any mailbox credentials.
   $('import-source').value = '';
@@ -236,8 +253,10 @@ function previewSignup() {
     const rowPassword = passwords.get(key) ?? previousRowPasswords.get(key);
     if (rowPassword) mailboxPasswords.set(key, rowPassword);
   }
-  generatedPasswords = password ? new Map() : new Map(emails
-    .filter(email => !mailboxPasswords.has(email.toLowerCase()))
+  const needsRandom = email => mode === 'random' ||
+    (mode === 'email' && !mailboxPasswords.has(email.toLowerCase()));
+  generatedPasswords = mode === 'custom' ? new Map() : new Map(emails
+    .filter(needsRandom)
     .map(email => {
       const key = email.toLowerCase();
       return [key, previousPasswords.get(key) ?? randomSignupPassword()];
@@ -252,7 +271,10 @@ function previewSignup() {
   const list = $('import-emails');
   list.replaceChildren(...emails.map(email => new Option(email, email)));
   list.selectedIndex = 0;
-  const mailboxPasswordInfo = !password && mailboxPasswords.size ? `，其中 ${mailboxPasswords.size} 个使用邮箱密码` : '';
+  const mailboxPasswordCount = mode === 'email'
+    ? emails.filter(email => mailboxPasswords.has(email.toLowerCase())).length
+    : 0;
+  const mailboxPasswordInfo = mailboxPasswordCount ? `，其中 ${mailboxPasswordCount} 个使用邮箱密码` : '';
   $('import-summary').textContent = `待注册 ${emails.length} 个${mailboxPasswordInfo}，跳过重复或已有邮箱 ${skipped} 个`;
   updateImportMode();
   list.focus();
@@ -313,15 +335,18 @@ $('import-form').addEventListener('submit', async (event) => {
     if (signup && $('import-preview').hidden) return previewSignup();
     setImportBusy(true);
     if (signup) {
-      const defaultPassword = $('import-password').value;
+      const passwordMode = $('import-password-mode').value;
+      const defaultPassword = passwordMode === 'custom' ? $('import-password').value : '';
       const accounts = Array.from($('import-emails').options, ({ value: email }) => {
         const key = email.toLowerCase();
         const mailbox = signupMailboxes.get(key);
         return {
           email,
-          // Explicit default wins; otherwise the pasted mailbox password is the
-          // default registration password, then a generated one.
-          signupPassword: defaultPassword || mailboxPasswords.get(key) || generatedPasswords.get(key) || '',
+          signupPassword: passwordMode === 'custom'
+            ? defaultPassword
+            : passwordMode === 'email'
+              ? mailboxPasswords.get(key) || generatedPasswords.get(key) || ''
+              : generatedPasswords.get(key) || '',
           ...(mailbox ? { mailbox } : {}),
         };
       });

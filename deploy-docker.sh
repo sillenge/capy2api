@@ -73,8 +73,12 @@ if [[ -e $config || -n ${CAPY_CONFIG_FILE:-} ]]; then
     chmod 600 "$work/config.json"
 fi
 
+internal_network=${CAPY_DOCKER_INTERNAL_NETWORK:-}
 old=$(docker ps -aq --no-trunc --filter "name=^/$name$")
 if [[ -n $old ]]; then
+    if [[ -z $internal_network ]]; then
+        internal_network=$(docker inspect -f '{{if index .NetworkSettings.Networks "capy-internal"}}capy-internal{{end}}' "$old")
+    fi
     old_image=$(docker inspect -f '{{.Config.Image}}' "$old")
     old_id=$(docker inspect -f '{{.Image}}' "$old")
     [[ $old_image =~ ^capy-proxy(-[0-9]{8}-[0-9]{6})?(:[a-zA-Z0-9_.-]+)?$ ]] || fail "同名容器使用其他镜像：$old_image"
@@ -92,6 +96,10 @@ else
         old_image=$name:latest
         source_container=$(docker create "$old_id")
     fi
+fi
+
+if [[ -n $internal_network ]]; then
+    [[ $(docker network inspect -f '{{.Driver}}:{{.Internal}}' -- "$internal_network") == bridge:true ]] || fail '指定网络必须是已存在的内部 bridge 网络'
 fi
 
 if [[ -n $old || -e $data/capy-proxy.sqlite3 ]]; then
@@ -137,6 +145,9 @@ if [[ -n $old ]]; then
 fi
 docker rename "$new" "$name"
 docker start "$new" >/dev/null
+if [[ -n $internal_network ]]; then
+    docker network connect -- "$internal_network" "$new"
+fi
 for ((i=0; i<35; i++)); do
     state=$(docker inspect -f '{{.State.Status}}:{{.State.Health.Status}}' "$new")
     [[ $state == running:starting ]] || break

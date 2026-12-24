@@ -57,6 +57,15 @@ try {
   await testSettings(writes);
   writes.length = 0;
   await testGroups(writes);
+  const { refresh } = await import('/admin/js/overview.js');
+  const firstRow = el('accounts-body').rows[0];
+  await refresh();
+  check(firstRow && firstRow === el('accounts-body').rows[0], '定时刷新应复用未变化的账号行');
+  const heartbeat = [...el('accounts-body').querySelectorAll('button')].find(b => b.textContent === '心跳测试');
+  check(heartbeat && !heartbeat.disabled, '就绪账号显示心跳测试按钮');
+  heartbeat.click();
+  await tick();
+  check(writes.at(-1).url === '/admin/api/accounts/existing/heartbeat' && el('accounts-body').textContent.includes('手动测试：正常（42 ms）'), '指定账号手动心跳结果和耗时');
   writes.length = 0;
   await testPreview(writes);
   await testAutoMailbox(writes);

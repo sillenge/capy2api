@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "internal/pool/scheduler_scale_test.go": "test/_go/pool/scheduler_scale_test.go"
+  }
+}

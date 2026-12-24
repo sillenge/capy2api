@@ -17,7 +17,7 @@
     <article class="metric-card"><span>缓存命中率</span><strong id="usage-cache-rate">—</strong><small id="usage-cache-samples"></small></article>
     <article class="metric-card"><span>平均 TPS</span><strong id="usage-token-rate">—</strong><small id="usage-token-rate-samples"></small></article>
   </div>
-  <p class="muted usage-note">首字指网关收到首段非空流式输出（推理、正文或工具调用）的耗时，不计心跳和空帧。若整段回答在结束时才返回，首字可能与总耗时相同。TPS 按输出 token 数除以总耗时计算。缓存命中率按命中 token 占输入 token 的比例计算，缺失数据以“—”表示。路由列出本次尝试的代理，出口 IP 为最近一次手动探测结果，可能与实际出口不同。仅在点击探测时访问 api.ipify.org。</p>
+  <p class="muted usage-note">首字指网关收到首段非空流式输出（推理、正文或工具调用）的耗时，不计心跳和空帧。若整段回答在结束时才返回，首字可能与总耗时相同。TPS 按输出 token 数除以总耗时计算。缓存命中率按命中 token 占输入 token 的比例计算，缺失数据以“—”表示。路由与轮询展示最后一次账号尝试可用的统计，HTTP 次数包含状态和事件查询，不是换号次数。悬停换号信息可查看请求 ID 和调度耗时。出口 IP 为最近一次手动探测结果，可能与实际出口不同。仅在点击探测时访问 api.ipify.org。</p>
   <div class="health-grid">
     <article class="health-card"><h3>号池健康度</h3><div id="account-pool-health" class="health-value">等待数据</div><p id="account-pool-detail" class="muted"></p></article>
     <article class="health-card"><h3>IP 代理池健康度</h3><div id="proxy-pool-health" class="health-value">等待数据</div><p id="proxy-pool-detail" class="muted"></p></article>

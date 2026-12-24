@@ -28,7 +28,7 @@
 | `cmd/capy-proxy` / `internal/pool/config.go` / `runtime*.go` | 配置、依赖组装、子进程监督、退出清理 | `go test ./...` / `node test/test-pool.mjs` |
 | `internal/server` | 三类 HTTP 入口分流、静态资源白名单和 JSON 响应 | `go test ./test -run TestInternal/server` |
 | `internal/pool/gateway.go` / `stream.go` / `telemetry.go` | 密钥校验、OpenAI 兼容请求、SSE 转发与请求指标采集 | `go test -race ./...` / `node test/test-pool.mjs` |
-| `internal/pool/scheduler.go` / `store.go` | 调度、限额、工具归属、号池事务更新 | `go test -race ./...` |
+| `internal/pool/scheduler.go` / `routing_snapshot.go` / `warm_pool.go` / `cold_pool.go` / `warm_wait.go` / `store.go` | 分组快照、调度、限额、工具归属、常驻与等待、号池事务更新 | `go test -race ./...` |
 | `internal/pool/database.go` / `migration.go` / `usage.go` | SQLite 迁移、凭据和配置存储、请求记录保留与统计 | `go test -race ./...` |
 | `internal/pool/models.go` / `prompt*.go` | 模型目录、别名、提示词拼装、标题和 UTF-16 限制 | `go test ./...` / `node test/test-pool.mjs` |
 | `internal/pool/admin*.go` / `vault.go` | 管理路由、管理员会话、密钥加密、账号设置 | `go test ./...` / `node test/test-admin.mjs` |
@@ -52,6 +52,14 @@ git diff --check
 ```
 
 也可以运行 `npm test` 一次执行构建、Go 竞态检测、静态检查和三组集成测试。
+
+调度基准（从仓库根目录运行）：
+
+```sh
+go test -overlay=test/pool-benchmark.json -run='^$' -bench='^BenchmarkPoolScale$' -cpu=4 -benchtime=350ms -count=1 ./internal/pool
+```
+
+在临时 SQLite 中分别创建 200、1,000、5,000 个账号，固定 30 个模拟常驻账号。`Acquire` 测量并行调度及释放，不含网关鉴权和网络；`Reconcile` 测量配置及运行状态未变时的监督循环；`Overview` 测量没有凭据及历史用量的管理总览及 JSON 编码。结果不代表真实上游的首字时间或可同时运行的子进程数。`node test/test-pool.mjs` 另用真实子进程和本地假上游验证千账号目录下的按需唤醒与回收。
 
 修改管理页后，另运行 `npm run test:preview`（构建后执行 `node test/test-import-preview.mjs`）。该测试用本地 Chrome 和模拟 API 验证主题切换、会话清理、设置、邮箱、批量导入和任务交互；默认运行 `google-chrome`，可用 `CAPY_TEST_CHROME` 指定浏览器路径。
 

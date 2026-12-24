@@ -27,7 +27,18 @@ func newProxyPoolTransport(store *ProxyStore) http.RoundTripper {
 	return &proxyPoolTransport{store: store, direct: base.Clone(), trans: map[string]*http.Transport{}}
 }
 
-func (p *proxyPoolTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (p *proxyPoolTransport) RoundTrip(req *http.Request) (res *http.Response, err error) {
+	defer func() {
+		if res != nil && (res.StatusCode == 429 || res.StatusCode >= 500) {
+			telemetryFromContext(req.Context()).update(func(m *attemptMetrics) {
+				if res.StatusCode == 429 {
+					m.HTTP429++
+				} else {
+					m.HTTP5xx++
+				}
+			})
+		}
+	}()
 	if p.store == nil {
 		return p.directRoundTrip(req)
 	}

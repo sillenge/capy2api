@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"time"
 
 	"capy-proxy/internal/register"
 	"capy-proxy/internal/server"
@@ -43,54 +42,9 @@ func (a *admin) overview(w http.ResponseWriter) error {
 	if err != nil {
 		return err
 	}
-	accounts := make([]map[string]any, 0, len(p.Accounts))
-	accountLogs := a.jobs.accountLogs()
-	for _, account := range p.Accounts {
-		var auth struct{ Email string }
-		_ = readState(a.db, account.ID, authDoc, &auth)
-		email := auth.Email
-		if email == "" {
-			email = account.Email
-		}
-		mailboxSaved, _ := stateExists(a.db, account.ID, mailboxDoc)
-		savedPassword, _ := a.db.defaultAccountPassword(a.db, account.ID)
-		row := map[string]any{"id": account.ID, "name": valueOr(account.Name, account.ID), "email": email, "enabled": account.Enabled, "groups": account.Groups, "group": account.Groups[0], "maxConcurrency": account.MaxConcurrency, "mailboxSaved": mailboxSaved, "passwordSaved": savedPassword != "", "ready": false, "active": 0, "cooldownUntil": 0, "failScore": 0, "error": account.LoginError, "loginStatus": account.LoginStatus, "loginError": account.LoginError, "heartbeat": "pending", "heartbeatCheckedAt": nil}
-		usage, err := loadAccountUsage(a.db, account.ID)
-		if err != nil {
-			return err
-		}
-		usage.Recent = nil
-		row["usage"] = usage
-		if log, ok := accountLogs[account.ID]; ok {
-			row["jobId"], row["lastLog"], row["jobState"] = log["jobId"], log["lastLog"], log["jobState"]
-		}
-		placeholder, err := signupPlaceholder(a.db, account)
-		if err != nil {
-			return err
-		}
-		row["signupPlaceholder"] = placeholder
-		a.engine.mu.Lock()
-		if s := a.engine.states[account.ID]; s != nil && s.Revision == account.Revision {
-			row["ready"] = account.Enabled && s.Ready && s.heartbeat.probed()
-			row["active"], row["error"] = s.Active, s.Error
-			s.decayScore(time.Now())
-			row["failScore"] = s.failScore
-			if !s.CooldownUntil.IsZero() {
-				row["cooldownUntil"] = s.CooldownUntil.UnixMilli()
-			}
-			if s.Ready {
-				row["heartbeat"] = "checking"
-				if !s.heartbeat.checkedAt.IsZero() {
-					row["heartbeatCheckedAt"] = timestamp(s.heartbeat.checkedAt)
-					row["heartbeat"] = "healthy"
-					if s.heartbeat.err != "" {
-						row["heartbeat"], row["error"] = "unhealthy", s.heartbeat.err
-					}
-				}
-			}
-		}
-		a.engine.mu.Unlock()
-		accounts = append(accounts, row)
+	accounts, err := a.overviewAccounts(p)
+	if err != nil {
+		return err
 	}
 	keys := make([]map[string]any, 0, len(p.Keys))
 	for _, k := range p.Keys {
@@ -106,15 +60,13 @@ func (a *admin) overview(w http.ResponseWriter) error {
 	}
 	accountHealth := map[string]int{"configured": len(p.Accounts), "enabled": 0, "ready": 0, "active": 0}
 	for _, row := range accounts {
-		if row["enabled"] == true {
+		if row.Enabled {
 			accountHealth["enabled"]++
 		}
-		if row["ready"] == true {
+		if row.Ready {
 			accountHealth["ready"]++
 		}
-		if active, ok := row["active"].(int); ok {
-			accountHealth["active"] += active
-		}
+		accountHealth["active"] += row.Active
 	}
 	proxyHealth := a.proxyHealth.snapshot()
 	proxyHealth.UpdatedAt = proxyHealth.UpdatedAt.UTC()

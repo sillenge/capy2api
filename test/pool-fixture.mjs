@@ -51,7 +51,11 @@ export function fixture(data) {
               if (!env.includes(`CAPY_ACCOUNT_ID=${id}`)) continue;
               const config = env.find((entry) => entry.startsWith('CAPY_CONFIG_FILE='));
               if (config) return readJson(config.slice('CAPY_CONFIG_FILE='.length));
-            } catch (error) { if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error; }
+            } catch (error) {
+              // During a hot restart a child may be visible before exec finishes.
+              // Leave it to the caller's bounded readiness wait to retry.
+              if (!['ENOENT', 'ESRCH', 'EACCES'].includes(error.code)) throw error;
+            }
           }
         } catch (error) { if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error; }
       }

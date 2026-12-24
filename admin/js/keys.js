@@ -1,4 +1,4 @@
-import { $, rowText, status, action, toast, copy } from './ui.js';
+import { $, rowText, status, action, toast, copy, syncRows } from './ui.js';
 import { state, apiBase } from './state.js';
 import { addBatchCheckbox, renderBatchControls } from './batch.js';
 import { api } from './api.js';
@@ -6,13 +6,12 @@ import { refresh } from './overview.js';
 import { toggleAction } from './table-actions.js';
 
 export function renderKeys() {
-  $('keys-body').replaceChildren();
+  const names = new Map(state.accounts.map(account => [account.id, account.name]));
   $('keys-empty').hidden = Boolean(state.keys.length);
-  for (const key of state.keys) {
-    const row = $('keys-body').insertRow();
+  syncRows($('keys-body'), state.keys, key => names.get(key.accountId), (row, key) => {
     addBatchCheckbox(row, 'keys', key);
     rowText(row.insertCell(), key.name || key.id, `${key.prefix || 'sk-capy-'}…`);
-    row.insertCell().textContent = key.accountId ? `${state.accounts.find((a) => a.id === key.accountId)?.name || key.accountId} · ${key.group}` : `共享号池 · ${key.group}`;
+    row.insertCell().textContent = key.accountId ? `${names.get(key.accountId) || key.accountId} · ${key.group}` : `共享号池 · ${key.group}`;
     status(row.insertCell(), key.enabled ? '已启用' : '已停用', key.enabled ? '' : 'off');
     const limits = row.insertCell();
     const limitButton = document.createElement('button');
@@ -49,7 +48,7 @@ export function renderKeys() {
       toast('密钥已删除');
     }, true);
     toggleAction(actions, 'keys', key);
-  }
+  });
   renderBatchControls('keys');
 }
 

@@ -58,6 +58,11 @@ $('browser-account-manage').addEventListener('click', () => setTab('mail-index')
 let settingsDirty = false;
 
 function resetSettingsForm() {
+  $('min-cold').value = state.settings.minColdAccounts ?? 2;
+  $('max-cold').value = state.settings.maxColdAccounts ?? 10;
+  $('cold-idle').value = state.settings.coldIdleMinutes ?? 30;
+  $('min-warm').value = state.settings.minWarmAccounts ?? 10;
+  $('max-warm').value = state.settings.maxWarmAccounts ?? 30;
   $('heartbeat-interval').value = state.settings.heartbeatIntervalSeconds;
   $('login-concurrency').value = state.settings.loginConcurrency ?? 5;
   $('registration-concurrency').value = state.settings.registrationConcurrency ?? 1;
@@ -86,10 +91,24 @@ $('settings-reset').addEventListener('click', resetSettingsForm);
 $('settings-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   if ($('settings-submit').disabled) return;
+  const minColdAccounts = Number($('min-cold').value);
+  const maxColdAccounts = Number($('max-cold').value);
+  const coldIdleMinutes = Number($('cold-idle').value);
+  if (minColdAccounts >= maxColdAccounts) {
+    $('settings-error').textContent = '冷池补充下限必须小于上限';
+    return;
+  }
+  const minWarmAccounts = Number($('min-warm').value);
+  const maxWarmAccounts = Number($('max-warm').value);
+  if (minWarmAccounts > maxWarmAccounts) {
+    $('settings-error').textContent = '热池下限不能超过上限';
+    return;
+  }
   $('settings-fields').disabled = $('settings-reset').disabled = $('settings-submit').disabled = true;
   $('settings-error').textContent = '';
   try {
     const settings = await api('/settings', {
+      minWarmAccounts, maxWarmAccounts, minColdAccounts, maxColdAccounts, coldIdleMinutes,
       heartbeatIntervalSeconds: Number($('heartbeat-interval').value),
       developerMode: $('developer-mode').checked,
       loginConcurrency: Number($('login-concurrency').value),

@@ -56,6 +56,7 @@ type loginJob struct {
 	browserSignup    *register.Signup
 	browserMailbox   *browserTestMailbox
 	browserReply     func(string) error
+	browserAbort     error
 	browserLog       []string
 	view             jobView
 	history          []loginProgressStep

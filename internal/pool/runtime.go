@@ -34,10 +34,12 @@ type runtime struct {
 	reloads            chan reloadRequest
 	pool               *Pool
 	configurationError bool
+	lastView           statusView
 	lastStatus         []byte // Accessed only by the supervisor.
 	host               string
 	port               int
-	heartbeatActive    int // Protected by engine.mu.
+	lastHeartbeatStart time.Time
+	probeDone          chan struct{}
 	heartbeatWG        sync.WaitGroup
 }
 
@@ -100,7 +102,7 @@ func Run(ctx context.Context, options Options) error {
 	r := &runtime{
 		options: options, engine: engine, proxyStore: proxyStore,
 		archive: config.archive, strictModel: config.strictModel, realtime: config.realtime, host: config.host, port: config.port,
-		events: make(chan event, 256), reloads: make(chan reloadRequest), done: make(chan struct{}),
+		events: make(chan event, 256), probeDone: make(chan struct{}, 1), reloads: make(chan reloadRequest), done: make(chan struct{}),
 		socketDir: sockets, pool: p,
 	}
 	if config.browserTest.Enabled {

@@ -3,7 +3,7 @@
 .setting-row + .setting-row { border-top: 1px solid var(--border); margin-top: 22px; padding-top: 22px; }
 .setting-row label { margin: 0 0 5px; font-size: 15px; font-weight: 600; color: var(--text); cursor: pointer; }
 .setting-row .muted { font-size: 13px; }
-#heartbeat-interval { width: 112px; flex-shrink: 0; }
+#min-cold, #max-cold, #cold-idle, #min-warm, #max-warm, #heartbeat-interval { width: 112px; flex-shrink: 0; }
 #developer-mode { appearance: none; flex: none; cursor: pointer; width: 44px; height: 24px; padding: 3px; margin: 0; border: 0; border-radius: 20px; background: var(--neutral-status); }
 #developer-mode::before { content: ''; display: block; width: 18px; height: 18px; background: var(--surface); border-radius: 50%; }
 #developer-mode:checked { background: var(--green); }

@@ -25,6 +25,7 @@ const (
 )
 
 type State struct {
+	toolUntil, idleSince                        time.Time
 	ID, Socket, Secret, Epoch                   string
 	Revision                                    int64
 	Ready, ServerReady, Failed, Stopping        bool
@@ -33,6 +34,7 @@ type State struct {
 	Error                                       string
 	children                                    []*child
 	heartbeat                                   heartbeatState
+	latency                                     streamLatency
 	failScore                                   int
 	scoreAt                                     time.Time
 }
@@ -78,17 +80,26 @@ type owner struct {
 	Expires                time.Time
 }
 type Engine struct {
-	mu        sync.Mutex
-	Store     *Store
-	states    map[string]*State
-	usage     map[string]*usage
-	owners    map[string]owner
-	timeout   time.Duration
-	transport *http.Transport
+	live       liveIndex
+	waiters    map[*warmWaiter]struct{}
+	demand     chan struct{}
+	cold       map[string]coldSlot
+	coldScores map[string]coldScore
+	wake       map[string]time.Time
+	breaker    retryBreaker
+	mu         sync.Mutex
+	Store      *Store
+	states     map[string]*State
+	usage      map[string]*usage
+	owners     map[string]owner
+	timeout    time.Duration
+	transport  *http.Transport
 	// On-demand timeout heartbeats start from HTTP handlers rather than the
 	// supervisor loop. Track them separately so shutdown can wait safely.
 	heartbeatWG     sync.WaitGroup
 	heartbeatClosed bool
+	heartbeatActive bool // One periodic or manual probe at a time, guarded by mu.
+	initialProbes   int
 	// responseTimeout bounds how long one account attempt may go without
 	// producing a response before the gateway closes it and tries another one.
 	responseTimeout time.Duration
@@ -102,7 +113,7 @@ func (e *Engine) answerTimeout() time.Duration {
 }
 
 func newEngine(store *Store, timeout time.Duration) *Engine {
-	return &Engine{Store: store, states: map[string]*State{}, usage: map[string]*usage{}, owners: map[string]owner{}, timeout: timeout, responseTimeout: defaultResponseTimeout,
+	return &Engine{Store: store, demand: make(chan struct{}, 1), states: map[string]*State{}, usage: map[string]*usage{}, owners: map[string]owner{}, timeout: timeout, responseTimeout: defaultResponseTimeout,
 		transport: &http.Transport{MaxIdleConns: 256, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: timeout + 10*time.Second,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				socket, ok := ctx.Value(socketContextKey{}).(string)
@@ -123,6 +134,7 @@ type chatBody struct {
 }
 
 type lease struct {
+	queuedAt    time.Time
 	engine      *Engine
 	state       *State
 	key         Key
@@ -133,15 +145,19 @@ type lease struct {
 
 // Engine.mu protects both the device state and its latest heartbeat.
 func (s *State) readyFor(a Account) bool {
-	return s != nil && s.Revision == a.Revision && s.Ready && s.heartbeat.probed()
+	return s != nil && s.Revision == a.Revision && s.Ready && !s.Stopping && !s.Failed && s.heartbeat.probed()
 }
 
 // Readiness is not a capacity reservation. Never expose other groups' state.
 func (e *Engine) hasReadyAccount(p *Pool, k Key) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for _, a := range p.Accounts {
-		if a.Enabled && permits(k, a) && e.states[a.ID].readyFor(a) {
+	if k.AccountID != "" {
+		row := e.boundLocked(p, k)
+		return row.s != nil && row.s.readyFor(*row.a)
+	}
+	for _, row := range e.liveLocked(p).groups[k.Group] {
+		if row.s.readyFor(*row.a) {
 			return true
 		}
 	}
@@ -151,6 +167,10 @@ func (e *Engine) hasReadyAccount(p *Pool, k Key) bool {
 func (e *Engine) acquire(p *Pool, k Key, body chatBody) (*lease, int, string, int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.acquireLocked(p, k, body)
+}
+
+func (e *Engine) acquireLocked(p *Pool, k Key, body chatBody) (*lease, int, string, int) {
 	now := time.Now()
 	u := e.usage[k.Hash]
 	if u == nil {
@@ -165,9 +185,20 @@ func (e *Engine) acquire(p *Pool, k Key, body chatBody) (*lease, int, string, in
 		return nil, 429, "此密钥已达到并发或每分钟请求上限", max(1, int(time.Until(u.Window.Add(time.Minute)).Seconds())+1)
 	}
 	selected, chosen, status, message, retry := e.selectAccountLocked(p, k, body, nil, now)
+	if selected == nil && retry == 0 {
+		return nil, status, message, retry
+	}
+	if selected == nil && len(e.waiters) >= warmWaitLimit {
+		return nil, 429, "账号唤醒等待队列已满，请稍后重试", 1
+	}
+	warming := (selected == nil || k.AccountID == "") && e.requestWarmLocked(p, k, now)
+	if selected == nil && warming {
+		return nil, 503, warmingMessage, 1
+	}
 	if selected == nil {
 		return nil, status, message, retry
 	}
+	delete(e.wake, selected.ID)
 	selected.Active++
 	selected.LastUsed = now
 	u.Active++
@@ -182,7 +213,7 @@ func (e *Engine) selectAccountLocked(p *Pool, k Key, body chatBody, excluded map
 	// Tool results still prefer the account that produced the call, but they no
 	// longer require the same key. Unknown, expired or mixed owners simply fall
 	// back to normal routing: the forwarded history lets any account resume.
-	pinned := ""
+	var pinned owner
 	for _, m := range body.Messages {
 		if m.Role != "tool" {
 			continue
@@ -191,68 +222,63 @@ func (e *Engine) selectAccountLocked(p *Pool, k Key, body chatBody, excluded map
 		if !ok || !o.Expires.After(now) {
 			continue
 		}
-		if pinned == "" {
-			pinned = o.AccountID
-		} else if pinned != o.AccountID {
-			pinned = ""
+		if pinned.AccountID != "" && (pinned.AccountID != o.AccountID || pinned.Epoch != o.Epoch) {
+			pinned = owner{}
 			break
 		}
+		pinned = o
 	}
-	var selected *State
-	var chosen Account
-	eligible, busy := false, false
-	hasExcluded := false
-	selectedLoad := 0.0
-	var pinnedState *State
-	var pinnedAccount Account
-	for _, a := range p.Accounts {
-		if !a.Enabled || !permits(k, a) {
-			continue
-		}
-		if excluded[a.ID] {
-			hasExcluded = true
-			continue
-		}
-		eligible = true
-		s := e.states[a.ID]
-		if !s.readyFor(a) {
-			continue
+	var selected liveAccount
+	budget := e.answerTimeout()
+	busy := false
+	consider := func(row liveAccount) bool {
+		a, s := row.a, row.s
+		if s == nil || excluded[a.ID] || !s.readyFor(*a) {
+			return false
 		}
 		if s.Active >= a.MaxConcurrency || s.CooldownUntil.After(now) {
 			busy = true
-			continue
-		}
-		if a.ID == pinned && pinnedState == nil {
-			pinnedState, pinnedAccount = s, a
+			return false
 		}
 		s.decayScore(now)
-		load := float64(s.Active) / float64(a.MaxConcurrency)
-		if selected == nil || s.failScore < selected.failScore ||
-			(s.failScore == selected.failScore && (a.Priority < chosen.Priority ||
-				(a.Priority == chosen.Priority && (load < selectedLoad ||
-					(load == selectedLoad && s.LastUsed.Before(selected.LastUsed)))))) {
-			selected = s
-			chosen = a
-			selectedLoad = load
+		if a.ID == pinned.AccountID && s.Epoch == pinned.Epoch {
+			selected = row
+			return true
+		}
+		if row.betterThan(selected, now, budget) {
+			selected = row
+		}
+		return false
+	}
+	if k.AccountID != "" {
+		consider(e.boundLocked(p, k))
+	} else {
+		for _, row := range e.liveLocked(p).groups[k.Group] {
+			if consider(row) {
+				break
+			}
 		}
 	}
-	if pinnedState != nil {
-		selected, chosen = pinnedState, pinnedAccount
-		selectedLoad = float64(selected.Active) / float64(chosen.MaxConcurrency)
+	if selected.s != nil {
+		return selected.s, *selected.a, 0, "", 0
 	}
-	if selected == nil {
-		if busy {
-			return nil, Account{}, 429, "此密钥范围内的就绪账号并发已满或正在冷却，请稍后重试", 5
-		}
-		if eligible {
-			return nil, Account{}, 503, "账号尚未就绪，请检查管理页的设备通道和心跳状态", 5
-		}
-		if hasExcluded {
-			return nil, Account{}, 503, "此密钥范围内没有其他可用账号", 0
-		}
+	if busy {
+		return nil, Account{}, 429, "此密钥范围内的就绪账号并发已满或正在冷却，请稍后重试", 5
+	}
+	t := p.routing()
+	eligible := t.count(k)
+	if eligible == 0 {
 		return nil, Account{}, 503, "此密钥范围内没有已启用的账号", 0
 	}
-	return selected, chosen, 0, "", 0
+	for id, skip := range excluded {
+		if a := t.byID[id]; skip && a.Enabled && permits(k, a) {
+			eligible--
+		}
+	}
+	if eligible == 0 {
+		return nil, Account{}, 503, "此密钥范围内没有其他可用账号", 0
+	}
+	return nil, Account{}, 503, "账号尚未就绪，请检查管理页的设备通道和心跳状态", 5
 }
 
 // switchAccount releases the lease's current account slot and reserves a
@@ -261,8 +287,7 @@ func (e *Engine) switchAccount(l *lease, p *Pool, body chatBody, excluded map[st
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if l.state != nil {
-		l.state.Active--
-		l.state = nil
+		l.releaseAccountLocked()
 	}
 	now := time.Now()
 	selected, chosen, status, message, retry := e.selectAccountLocked(p, l.key, body, excluded, now)
@@ -271,17 +296,31 @@ func (e *Engine) switchAccount(l *lease, p *Pool, body chatBody, excluded map[st
 	}
 	selected.Active++
 	selected.LastUsed = now
+	delete(e.wake, selected.ID)
 	l.state = selected
 	l.accountName = chosen.Name
 	return 0, "", 0
 }
+
+func (l *lease) releaseAccountLocked() {
+	s := l.state
+	l.state = nil
+	s.Active--
+	s.idleSince = time.Now()
+	e := l.engine
+	e.notifyLocked(s.ID)
+	if s.Active == 0 && len(e.waiters) != 0 && len(e.wake) != 0 {
+		// Another group may have been waiting for a resident worker to drain.
+		e.signalDemandLocked()
+	}
+}
+
 func (l *lease) release() {
 	l.once.Do(func() {
 		l.engine.mu.Lock()
 		defer l.engine.mu.Unlock()
 		if l.state != nil {
-			l.state.Active--
-			l.state = nil
+			l.releaseAccountLocked()
 		}
 		l.usage.Active--
 	})

@@ -36,12 +36,17 @@ type Key struct {
 	RPM            int    `json:"rpm"`
 }
 
-const defaultHeartbeatInterval = 60
+const defaultHeartbeatInterval = 1800
 const defaultLoginConcurrency = 5
 const defaultRegistrationConcurrency = 1
 const maxPoolConcurrency = 16
 
 type Pool struct {
+	MinColdAccounts          int       `json:"minColdAccounts,omitempty"`
+	MaxColdAccounts          int       `json:"maxColdAccounts,omitempty"`
+	ColdIdleMinutes          int       `json:"coldIdleMinutes,omitempty"`
+	MinWarmAccounts          int       `json:"minWarmAccounts,omitempty"`
+	MaxWarmAccounts          int       `json:"maxWarmAccounts,omitempty"`
 	DeveloperMode            bool      `json:"developerMode,omitempty"`
 	HeartbeatIntervalSeconds int       `json:"heartbeatIntervalSeconds,omitempty"`
 	LoginConcurrency         int       `json:"loginConcurrency,omitempty"`
@@ -52,13 +57,19 @@ type Pool struct {
 	Accounts                 []Account `json:"accounts"`
 	Keys                     []Key     `json:"keys"`
 	keysByHash               map[string]Key
+	routes                   *routingTable
 }
 
 var validID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$`)
 var validHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func decodePool(data []byte) (*Pool, error) {
-	p := Pool{HeartbeatIntervalSeconds: defaultHeartbeatInterval, LoginConcurrency: defaultLoginConcurrency, RegistrationConcurrency: defaultRegistrationConcurrency, DefaultGroup: "default"}
+	p := Pool{
+		MinWarmAccounts: 10, MaxWarmAccounts: 30,
+		MinColdAccounts: 2, MaxColdAccounts: 10, ColdIdleMinutes: 30,
+		HeartbeatIntervalSeconds: defaultHeartbeatInterval, LoginConcurrency: defaultLoginConcurrency,
+		RegistrationConcurrency: defaultRegistrationConcurrency, DefaultGroup: "default",
+	}
 	if err := json.Unmarshal(data, &p); err != nil {
 		return nil, err
 	}
@@ -76,6 +87,12 @@ func decodePool(data []byte) (*Pool, error) {
 	}
 	if p.HeartbeatIntervalSeconds < 1 || p.HeartbeatIntervalSeconds > 86400 || string(fields.HeartbeatInterval) == "null" {
 		return nil, errors.New("心跳间隔须为 1–86400 秒的整数")
+	}
+	if !p.validColdLimits() {
+		return nil, errors.New(coldLimitsError)
+	}
+	if !p.validWarmLimits() {
+		return nil, errors.New("热池上下限须满足 1 ≤ 下限 ≤ 上限")
 	}
 	if p.LoginConcurrency == 0 {
 		p.LoginConcurrency = defaultLoginConcurrency
@@ -211,6 +228,17 @@ func (p *Pool) authenticate(secret string) (Key, bool) {
 	k, ok := p.keysByHash[hashSecret(secret)]
 	return k, ok
 }
+
+const coldLimitsError = "冷池须满足 0 ≤ 补充下限 < 上限，待命超时须为 1–10080 分钟"
+
+func (p *Pool) validColdLimits() bool {
+	return p.MinColdAccounts >= 0 && p.MinColdAccounts < p.MaxColdAccounts && p.ColdIdleMinutes >= 1 && p.ColdIdleMinutes <= 10080
+}
+
+func (p *Pool) validWarmLimits() bool {
+	return p.MinWarmAccounts >= 1 && p.MinWarmAccounts <= p.MaxWarmAccounts
+}
+
 func permits(k Key, a Account) bool {
 	if k.AccountID != "" {
 		return k.AccountID == a.ID && slices.Contains(a.Groups, k.Group)
@@ -224,7 +252,13 @@ type Store struct {
 }
 
 func (s *Store) Load() (*Pool, error) {
-	return s.cache.load(s.db, poolDoc, decodePool)
+	return s.cache.load(s.db, poolDoc, func(data []byte) (*Pool, error) {
+		p, err := decodePool(data)
+		if err == nil {
+			p.routes = p.routing()
+		}
+		return p, err
+	})
 }
 
 // Edit reloads state inside a write transaction and preserves unknown v1 fields.
@@ -256,6 +290,11 @@ func (s *Store) editTx(edit func(*Pool, *sql.Tx) error) error {
 			return err
 		}
 		doc["heartbeatIntervalSeconds"], _ = json.Marshal(p.HeartbeatIntervalSeconds)
+		doc["minColdAccounts"], _ = json.Marshal(p.MinColdAccounts)
+		doc["maxColdAccounts"], _ = json.Marshal(p.MaxColdAccounts)
+		doc["coldIdleMinutes"], _ = json.Marshal(p.ColdIdleMinutes)
+		doc["minWarmAccounts"], _ = json.Marshal(p.MinWarmAccounts)
+		doc["maxWarmAccounts"], _ = json.Marshal(p.MaxWarmAccounts)
 		doc["developerMode"], _ = json.Marshal(p.DeveloperMode)
 		doc["loginConcurrency"], _ = json.Marshal(p.LoginConcurrency)
 		doc["registrationConcurrency"], _ = json.Marshal(p.RegistrationConcurrency)

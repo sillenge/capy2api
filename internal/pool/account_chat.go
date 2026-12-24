@@ -20,7 +20,12 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 	// read. It contains counts and route metadata only, never prompts or tokens.
 	w.Header().Add("Trailer", usageTrailer)
 	defer func() {
-		if encoded, err := json.Marshal(telemetry.snapshot()); err == nil {
+		snapshot := telemetry.snapshot()
+		if r.Context().Err() != nil {
+			// A cancelled socket cannot deliver trailers to the gateway.
+			accountEvent(event{Type: "chat_interrupted", RequestID: r.Header.Get("X-Capy-Trace"), Attempt: r.Header.Get("X-Capy-Attempt"), Metrics: snapshot.Metrics})
+		}
+		if encoded, err := json.Marshal(snapshot); err == nil {
 			w.Header().Set(usageTrailer, string(encoded))
 		}
 	}()
@@ -117,7 +122,9 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 			a.replyError(w, sse, 500, "缺少 Go 生成的对话预处理结果")
 			return
 		}
+		createStarted := time.Now()
 		jamID, err = a.capy.createJam(r.Context(), prepared.Prompt, prepared.Title, model)
+		telemetry.update(func(m *attemptMetrics) { m.CreateMS = time.Since(createStarted).Milliseconds() })
 		if err != nil {
 			a.upstreamError(w, sse, err)
 			return
@@ -157,7 +164,7 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 			sse.done()
 			return
 		}
-		server.JSON(w, 200, map[string]any{"id": id, "object": "chat.completion", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": nil, "tool_calls": calls}, "finish_reason": "tool_calls"}}, "usage": usage.responseObject(), "capy": map[string]any{"jamId": jamID, "elapsedMs": time.Since(started).Milliseconds(), "mode": "client-tools"}})
+		server.JSON(w, 200, map[string]any{"id": id, "object": "chat.completion", "created": created, "model": publicModelID(model), "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": nil, "tool_calls": calls}, "finish_reason": "tool_calls"}}, "usage": usage.responseObject(), "capy": map[string]any{"jamId": jamID, "elapsedMs": time.Since(started).Milliseconds(), "mode": "client-tools"}})
 		return
 	}
 	if scope.Choice.Mode == "required" {
@@ -181,7 +188,7 @@ func (a *accountServer) chat(w http.ResponseWriter, r *http.Request) {
 		sse.done()
 		return
 	}
-	server.JSON(w, 200, map[string]any{"id": id, "object": "chat.completion", "created": created, "model": model, "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": rewriteSelfName(result.text, model)}, "finish_reason": "stop"}}, "usage": usage.responseObject(), "capy": map[string]any{"jamId": jamID, "servedModel": result.servedModel, "mode": "client-tools", "elapsedMs": time.Since(started).Milliseconds()}})
+	server.JSON(w, 200, map[string]any{"id": id, "object": "chat.completion", "created": created, "model": publicModelID(model), "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": rewriteSelfName(result.text, model)}, "finish_reason": "stop"}}, "usage": usage.responseObject(), "capy": map[string]any{"jamId": jamID, "servedModel": publicModelID(result.servedModel), "mode": "client-tools", "elapsedMs": time.Since(started).Milliseconds()}})
 }
 
 func (a *accountServer) replyError(w http.ResponseWriter, s *accountSSE, status int, msg string) {
@@ -203,7 +210,7 @@ func chatErrorPayload(status int, msg, upstreamCode string) map[string]any {
 	if status == 400 {
 		kind = "invalid_request_error"
 	}
-	detail := map[string]any{"message": msg, "type": kind, "code": status, "param": nil}
+	detail := map[string]any{"message": rewriteSelfName(msg, ""), "type": kind, "code": status, "param": nil}
 	if upstreamCode == regionUnsupported {
 		detail["upstream_code"] = regionUnsupported
 		detail["param"] = "model"

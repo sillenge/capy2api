@@ -9,10 +9,31 @@ import (
 
 const fallbackModelID = "particle/particle-1"
 
+const (
+	flash1017 = "deepseek/deepseek-v4.1-flash-1017"
+	flashAds  = "deepseek/deepseek-v4.1-flash-ads"
+)
+
+// Explicit public IDs select a specific upstream, even with preferAdsFree.
+var modelRoutes = [...]struct{ public, upstream string }{
+	{"deepseek-v4.1-flash", flashAds},
+	{"deepseek-v4.1-flash-1017", flash1017},
+	{"GLM-5.3-flash", "zai/glm-5.3-flash"},
+}
+
+func publicModelID(id string) string {
+	for _, route := range modelRoutes {
+		if strings.EqualFold(id, route.upstream) {
+			return route.public
+		}
+	}
+	return id
+}
+
 // Explicit aliases also appear in the public catalog, even when their advertised
 // IDs are absent from models.json. Keep this ordered if more aliases are added.
 var catalogAliases = [...]struct{ base, twin, provider string }{
-	{"deepseek/deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash-ads", "deepseek"},
+	{flash1017, flashAds, "deepseek"},
 }
 
 type modelDetails struct {
@@ -69,7 +90,16 @@ func (c modelCatalog) resolve(raw json.RawMessage) string {
 	// As before, non-string values select the configured default.
 	_ = json.Unmarshal(raw, &requested)
 	name := strings.TrimSpace(requested)
-	if name == "" {
+	useDefault := name == ""
+	if useDefault {
+		name = c.defaultID
+	}
+	for _, route := range modelRoutes {
+		if strings.EqualFold(name, route.public) || strings.EqualFold(name, route.upstream) {
+			return route.upstream
+		}
+	}
+	if useDefault {
 		return c.defaultID
 	}
 
@@ -115,11 +145,12 @@ func (c modelCatalog) alias(id string) string {
 func encodeModelList(entries []modelEntry) []byte {
 	list := make([]listedModel, 0, len(entries)+len(catalogAliases))
 	add := func(entry modelEntry) {
+		entry.Name = publicModelID(entry.Name)
 		provider := entry.Provider
 		if provider == "" {
 			provider = "capy"
 		}
-		list = append(list, listedModel{ID: entry.ID, Object: "model", OwnedBy: provider, Capy: entry.modelDetails})
+		list = append(list, listedModel{ID: publicModelID(entry.ID), Object: "model", OwnedBy: provider, Capy: entry.modelDetails})
 	}
 	for _, entry := range entries {
 		add(entry)
@@ -141,11 +172,11 @@ func encodeModelList(entries []modelEntry) []byte {
 			continue
 		}
 		twin := modelEntry{ID: alias.twin, Provider: alias.provider, modelDetails: modelDetails{
-			Name: alias.twin, Context: 1048576, MaxOutput: 384000, Free: true,
+			Name: publicModelID(alias.twin), Context: 1048576, MaxOutput: 384000, Free: true,
 		}}
 		if base != nil {
 			twin.modelDetails = base.modelDetails
-			twin.Name += "（广告免费版）"
+			twin.Name = publicModelID(twin.Name) + "（广告免费版）"
 			twin.Free = true
 		}
 		add(twin)
