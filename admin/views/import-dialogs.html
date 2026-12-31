@@ -13,7 +13,7 @@
       <p id="import-signin-help" class="muted">每行一个账号，最多 100 个。两列格式为邮箱和邮箱授权码（验证码登录）；Outlook 四列格式为邮箱、Capy 账号密码、Client ID、Refresh Token，直接使用密码登录，令牌用于自动接收二次验证码。列之间用四个短横线或 Tab 分隔，也可粘贴 JSON 数组。</p>
       <p id="import-signup-help" class="muted" hidden>每行一个邮箱，最多 100 个，也支持 Outlook 四列（邮箱、邮箱密码、Client ID、Refresh Token）。Capy 注册密码可在下方选择自己设置、默认使用邮箱密码或随机密码。第四列的 Client ID 和 Refresh Token 会同时保存到「邮箱管理」，注册等待验证码时按 1、5、10、20、40、60 秒的间隔反复查收，直到取到验证码或任务退出。</p>
       <label id="import-directory-label" hidden>从邮箱管理追加地址<select id="import-directory"></select></label>
-      <label id="import-source-label">账号数据<textarea id="import-source" rows="6" required spellcheck="false" autocomplete="off" placeholder="friend@qq.com----邮箱授权码&#10;friend@icloud.com----Apple App 专用密码&#10;friend@outlook.com----Capy账号密码----Client ID----Refresh Token"></textarea></label>
+      <label id="import-source-label">账号数据<textarea id="import-source" rows="6" required spellcheck="false" autocomplete="off" placeholder="friend@outlook.com----登录密码&#10;friend@outlook.com----Capy账号密码----Client ID----Refresh Token"></textarea></label>
       <fieldset id="import-signin" class="entry-fields">
         <details><summary>共用收信配置</summary><div id="import-mailbox-fields"></div></details>
       </fieldset>
