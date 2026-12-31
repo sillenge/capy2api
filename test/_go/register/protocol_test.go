@@ -201,3 +201,34 @@ func TestSignupReplyBoundToRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewWaitMatchesTaskMode(t *testing.T) {
+	if signupReviewWait != 8*time.Second || previewReviewWait != 45*time.Second {
+		t.Fatalf("unexpected review waits: signup=%s preview=%s", signupReviewWait, previewReviewWait)
+	}
+	signup := &Signup{Email: "review@example.test", Password: "valid-password"}
+	for _, tc := range []struct {
+		cfg  Config
+		want string
+	}{
+		{Config{Signup: signup, Mode: ModeWindow}, "最多保留 8 秒"},
+		{Config{Preview: true, Mode: ModeWindow}, "最多保留 45 秒"},
+	} {
+		label := ""
+		for _, s := range tc.cfg.steps() {
+			if s.name == "review" {
+				label = s.label
+			}
+		}
+		if !strings.Contains(label, tc.want) {
+			t.Fatalf("review label = %q, want %q", label, tc.want)
+		}
+	}
+	for _, tc := range []Config{{Signup: signup}, {Preview: true}} {
+		for _, s := range tc.steps() {
+			if s.name == "review" {
+				t.Fatal("CLI mode must not wait for review")
+			}
+		}
+	}
+}

@@ -1,5 +1,9 @@
 # 开发指南
 
+默认服务入口为 `cmd/capy-proxy`。`internal/gateway/` 负责 Capy2api 反代和原生管理接口，`admin/` 为唯一控制台，`internal/pool/` 负责管理员会话、SQLite、注册和登录任务。`panel.RegisterAPI` 复用固定路由：`/admin/api/gateway/*` 走后台会话及 CSRF，`/panel/api/*` 仅供使用主密钥的兼容客户端调用。`admin/js/inventory.js` 合并两类记录并区分操作路径，`admin/js/gateway.js` 渲染仪表盘与运维页面。`internal/pool/managed.go` 在事务提交后同步账号及密钥摘要；网关不直接访问 SQLite，不启动旧版账号调度器。`cmd/migrate` 只用于显式导出，不是启动前提。执行 `npm test` 验证网关和管理后台，`npm run test:preview` 检查 Chrome 页面交互。
+
+## 以下仅适用于旧版 cmd/legacy
+
 语言优先级：**Go → Python → JavaScript**。
 
 - Go 是唯一的服务端运行时：启动入口、管理 API、管理员认证、共享号池、密钥与限额、账号调度、心跳、登录、邮箱 IMAP、JWT、设备注册、账号接口、工具调用、SSE 和设备 WebSocket 通道都在 `cmd/` 与 `internal/` 中实现。
@@ -30,7 +34,7 @@
 | `internal/pool/gateway.go` / `stream.go` / `telemetry.go` | 密钥校验、OpenAI 兼容请求、SSE 转发与请求指标采集 | `go test -race ./...` / `node test/test-pool.mjs` |
 | `internal/pool/scheduler.go` / `routing_snapshot.go` / `warm_pool.go` / `cold_pool.go` / `warm_wait.go` / `store.go` | 分组快照、调度、限额、工具归属、常驻与等待、号池事务更新 | `go test -race ./...` |
 | `internal/pool/database.go` / `migration.go` / `usage.go` | SQLite 迁移、凭据和配置存储、请求记录保留与统计 | `go test -race ./...` |
-| `internal/pool/models.go` / `prompt*.go` | 模型目录、别名、提示词拼装、标题和 UTF-16 限制 | `go test ./...` / `node test/test-pool.mjs` |
+| `internal/pool/models.go` / `prompt*.go` | 模型目录、完整模型 ID、提示词拼装、标题和 UTF-16 限制 | `go test ./...` / `node test/test-pool.mjs` |
 | `internal/pool/admin*.go` / `vault.go` | 管理路由、管理员会话、密钥加密、账号设置 | `go test ./...` / `node test/test-admin.mjs` |
 | `internal/pool/login*.go` | 登录队列、子进程协议、会话和设备入池 | `go test ./...` / `node test/test-admin.mjs` |
 | `internal/pool/mailbox*.go` | IMAP 读取、授权刷新和邮箱配置 | `go test ./...` / `node test/test-admin.mjs` |

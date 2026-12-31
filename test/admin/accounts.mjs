@@ -100,6 +100,69 @@ export async function testAccounts({ test, request, jobUntil, completed, store, 
     const response = await res.json();
     assert.equal(res.status, 200, JSON.stringify(response));
     assert.equal(response.choices[0].message.content, 'login relay ok');
+    const { value: usage } = await request('/usage');
+    assert.equal(usage.requests[0].accountId, account);
+    assert.equal(usage.requests[0].keyId, key.id);
+    assert.equal(usage.requests[0].outputTokens, 3);
+    assert.equal((await request(`/accounts/${account}/heartbeat`, {})).value.healthy, true);
+  });
+  await test('共享密钥指向空分组时列表可读但对话失败，管理员改组后原密钥立即恢复', async () => {
+    const { value: before } = await request('/overview');
+    const original = before.defaultGroup;
+    const target = 'a';
+    const shared = (await request('/keys', {
+      name: 'group-scope-test', group: original, maxConcurrency: 2, rpm: 30, models: ['fixture/free'],
+    }, { status: 201 })).value;
+    const route = `/keys/${shared.id}/group`;
+    const change = { from: original, group: target };
+    const headers = { authorization: `Bearer ${shared.secret}`, 'content-type': 'application/json' };
+    const chat = () => fetch(base + '/v1/chat/completions', {
+      method: 'POST', headers, signal: AbortSignal.timeout(5000),
+      body: JSON.stringify({ model: 'fixture/free', messages: [{ role: 'user', content: 'login relay test group scope' }] }),
+    });
+    try {
+      await request('/account-groups', { groups: [...before.groups, target], defaultGroup: target });
+      await request('/accounts/move', { ids: [account], group: target });
+      const current = (await request('/overview')).value;
+      assert.equal(current.keys.find(k => k.id === shared.id).group, original);
+      assert.equal(current.keys.find(k => k.id === key.id).group, target);
+      assert.equal((await fetch(base + '/readyz')).status, 200);
+      assert.equal((await fetch(base + '/v1/models', { headers })).status, 200);
+      const legacyHeader = { authorization: `bearer  ${shared.secret}` };
+      assert.equal((await fetch(base + '/v1/models', { headers: legacyHeader })).status, 200);
+      const failed = await chat();
+      assert.equal(failed.status, 503);
+      assert.match((await failed.json()).error.message, /no available capy account/);
+      await request(route, change, { status: 403, headers: { 'x-csrf-token': '' } });
+      await request(route, { ...change, group: 'missing' }, { status: 400 });
+      await request(`/keys/${key.id}/group`, { from: target, group: original }, { status: 409 });
+      await request(route, change);
+      await request(route, change, { status: 409 });
+      const updated = (await request('/overview')).value.keys.find(k => k.id === shared.id);
+      assert.deepEqual(updated, { ...current.keys.find(k => k.id === shared.id), group: target });
+      assert.equal((await request(`/keys/${shared.id}/secret`, {})).value.secret, shared.secret);
+      const success = await chat();
+      assert.equal(success.status, 200);
+      assert.equal((await success.json()).choices[0].message.content, 'login relay ok');
+    } finally {
+      await request(`/keys/${shared.id}/delete`, {});
+      await request('/accounts/move', { ids: [account], group: original });
+      await request('/account-groups', { groups: before.groups, defaultGroup: original });
+    }
+  });
+  await test('绑定密钥的模型限制同步到 Capy2api，更新及清空后无需重启', async () => {
+    const headers = { authorization: `Bearer ${key.secret}`, 'content-type': 'application/json' };
+    const models = async () => (await (await fetch(base + '/v1/models', { headers })).json()).data;
+    const model = (await models())[0].id;
+    const update = allowed => request(`/keys/${key.id}/limits`, { maxConcurrency: 2, rpm: 60, models: allowed });
+    await update(['not-allowed']);
+    assert.deepEqual(await models(), []);
+    const response = await fetch(base + '/v1/chat/completions', {
+      method: 'POST', headers, body: JSON.stringify({ model, messages: [{ role: 'user', content: 'fixture' }] }),
+    });
+    assert.equal(response.status, 403);
+    await update([]);
+    assert.equal((await models())[0].id, model);
   });
   await test('复制密钥需要管理员与 CSRF；旧密钥无法找回时可删除', async () => {
     const appScript = await adminScripts(base);

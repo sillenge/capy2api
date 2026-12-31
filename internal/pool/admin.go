@@ -10,9 +10,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"capy-proxy/internal/server"
 
@@ -245,12 +247,10 @@ func (a *admin) authenticate(w http.ResponseWriter, r *http.Request, setup bool)
 	default:
 		return reject(429, "登录请求繁忙，请稍后重试")
 	}
-	// Node's scrypt receives the hex salt as a UTF-8 string, not decoded bytes.
-	digest, err := scrypt.Key([]byte(in.Password), []byte(stored.Salt), 16384, 8, 1, 64)
+	hash, err := adminPasswordHash(in.Password, stored.Salt)
 	if err != nil {
 		return err
 	}
-	hash := hex.EncodeToString(digest)
 	if setup {
 		stored.Hash = hash
 		if err := a.db.write(func(tx *sql.Tx) error {
@@ -285,4 +285,51 @@ func (a *admin) authenticate(w http.ResponseWriter, r *http.Request, setup bool)
 	adminCookie(w, r, secret, int(ttl.Seconds()))
 	server.JSON(w, 200, map[string]any{"authenticated": true, "csrf": current.CSRF})
 	return nil
+}
+
+func adminPasswordHash(password, salt string) (string, error) {
+	// Node's scrypt receives the hex salt as a UTF-8 string, not decoded bytes.
+	digest, err := scrypt.Key([]byte(password), []byte(salt), 16384, 8, 1, 64)
+	return hex.EncodeToString(digest), err
+}
+
+// ResetAdminPassword only operates on an existing, offline database. Never
+// create or migrate a database when the operator supplied the wrong path.
+func ResetAdminPassword(data, password string) error {
+	if !utf8.ValidString(password) || strings.ContainsAny(password, "\r\n\x00") || jsLen(password) < 10 || jsLen(password) > 256 {
+		return errors.New("管理员密码需要 10–256 个字符")
+	}
+	path, err := filepath.Abs(filepath.Join(data, stateDBName))
+	if err != nil {
+		return err
+	}
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return errors.New("找不到已有管理员数据库，请确认数据目录")
+	}
+	lock, err := lockFile(filepath.Join(filepath.Dir(path), "pool-runtime.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	db, err := connectState(path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return db.write(func(tx *sql.Tx) error {
+		var stored adminCredentials
+		if err := readState(tx, "", adminDoc, &stored); err != nil {
+			return err
+		}
+		stored.Salt = randomHex(16)
+		hash, err := adminPasswordHash(password, stored.Salt)
+		if err != nil {
+			return err
+		}
+		stored.Hash = hash
+		if err := putState(tx, "", adminDoc, stored); err != nil {
+			return err
+		}
+		return putState(tx, "", sessionsDoc, map[string]session{})
+	})
 }

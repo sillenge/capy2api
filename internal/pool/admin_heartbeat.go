@@ -22,6 +22,16 @@ func (a *admin) testHeartbeat(w http.ResponseWriter, r *http.Request, id string)
 	if !account.Enabled {
 		return reject(409, "账号已停用，请先启用")
 	}
+	if gw := a.jobs.runtime.gateway; gw != nil {
+		start := time.Now()
+		healthy := gw.ProbeManaged(r.Context(), id)
+		message := ""
+		if !healthy {
+			message = "Capy 会话检查失败，请检查账号登录和网络"
+		}
+		server.JSON(w, 200, map[string]any{"healthy": healthy, "message": message, "elapsedMs": time.Since(start).Milliseconds()})
+		return nil
+	}
 	e.mu.Lock()
 	s := e.states[id]
 	if e.heartbeatClosed || s == nil || s.Revision != account.Revision || !s.Ready || s.Failed || s.Stopping {

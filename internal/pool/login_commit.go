@@ -71,6 +71,8 @@ func validateCredentials(auth accountAuth, device accountDevice) error {
 	return nil
 }
 
+var errInvalidCredentials = errors.New("账号凭据无效")
+
 // Read auth and device from the same database snapshot.
 func loadCredentials(q stateQueries, id string) (auth accountAuth, device accountDevice, version int64, err error) {
 	var authData, deviceData []byte
@@ -85,6 +87,9 @@ func loadCredentials(q stateQueries, id string) (auth accountAuth, device accoun
 	}
 	if err == nil {
 		err = validateCredentials(auth, device)
+	}
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errInvalidCredentials, err)
 	}
 	return
 }

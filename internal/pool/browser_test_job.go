@@ -100,6 +100,9 @@ func (q *loginQueue) enqueueBrowserTest(in browserTestInput, mail *browserTestMa
 		return jobView{}, reject(409, "服务未连接图形桌面，请使用命令行模式，或从桌面终端启动服务")
 	}
 	if signup != nil {
+		if q.directEmails()[normalizedEmail(signup.Email)] {
+			return jobView{}, reject(409, "邮箱已在直连池中，请换一个新地址")
+		}
 		store := q.runtime.engine.Store
 		pool, err := store.Load()
 		if err != nil {

@@ -15,7 +15,11 @@ import (
 	"time"
 )
 
-const browserStepTimeout = 300 * time.Second
+const (
+	browserStepTimeout = 300 * time.Second
+	previewReviewWait  = 45 * time.Second
+	signupReviewWait   = 8 * time.Second
+)
 
 type Config struct {
 	Signup  *Signup `json:"signup,omitempty"`
@@ -61,7 +65,11 @@ func (cfg Config) steps() []step {
 		plan = append(plan, previewSteps...)
 	}
 	if cfg.Mode == ModeWindow {
-		plan = append(plan, step{"review", "已停在当前页面，可提前关闭，最多保留 45 秒"})
+		wait := previewReviewWait
+		if cfg.Signup != nil {
+			wait = signupReviewWait
+		}
+		plan = append(plan, step{"review", fmt.Sprintf("已停在当前页面，可提前关闭，最多保留 %d 秒", int(wait/time.Second))})
 	}
 	return append(plan, step{"cleanup", "销毁临时实例"})
 }

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"capy-proxy/internal/register"
 	"capy-proxy/internal/server"
@@ -52,7 +53,7 @@ func (a *admin) overview(w http.ResponseWriter) error {
 		if k.AccountID != "" {
 			accountID = k.AccountID
 		}
-		keys = append(keys, map[string]any{"id": k.ID, "name": valueOr(k.Name, k.ID), "prefix": k.Prefix, "enabled": k.Enabled, "accountId": accountID, "group": k.Group, "maxConcurrency": k.MaxConcurrency, "rpm": k.RPM, "canCopy": k.SealedSecret != ""})
+		keys = append(keys, map[string]any{"id": k.ID, "name": valueOr(k.Name, k.ID), "prefix": k.Prefix, "enabled": k.Enabled, "accountId": accountID, "group": k.Group, "maxConcurrency": k.MaxConcurrency, "rpm": k.RPM, "models": k.Models, "canCopy": k.SealedSecret != ""})
 	}
 	proxies, err := a.proxyViews()
 	if err != nil {
@@ -71,7 +72,16 @@ func (a *admin) overview(w http.ResponseWriter) error {
 	proxyHealth := a.proxyHealth.snapshot()
 	proxyHealth.UpdatedAt = proxyHealth.UpdatedAt.UTC()
 	browserEnabled := a.jobs.runtime.browser != nil
+	gw := a.jobs.runtime.gateway
+	var native map[string]any
+	if ui := a.jobs.runtime.panel; ui != nil {
+		native, err = ui.Inventory()
+		if err != nil {
+			return err
+		}
+	}
 	server.JSON(w, 200, map[string]any{
+		"native": native, "capy2api": gw != nil, "deviceTunnel": gw != nil && gw.DeviceTunnelEnabled(),
 		"accounts": accounts, "keys": keys, "proxies": proxies,
 		"health": map[string]any{"accounts": accountHealth, "proxies": proxyHealth},
 		"groups": p.AccountGroups, "defaultGroup": p.DefaultGroup,
@@ -81,7 +91,10 @@ func (a *admin) overview(w http.ResponseWriter) error {
 	return nil
 }
 
-type keyLimits struct{ MaxConcurrency, RPM *int }
+type keyLimits struct {
+	MaxConcurrency, RPM *int
+	Models              []string
+}
 
 func (l keyLimits) validate(defaults bool) (int, int, error) {
 	concurrency, rpm := 0, 0
@@ -96,6 +109,12 @@ func (l keyLimits) validate(defaults bool) (int, int, error) {
 	}
 	if concurrency < 1 || rpm < 1 || int64(concurrency) > maxSafeInteger || int64(rpm) > maxSafeInteger {
 		return 0, 0, reject(400, "并发数和每分钟请求数须为正整数")
+	}
+	for i, model := range l.Models {
+		if strings.TrimSpace(model) == "" {
+			return 0, 0, reject(400, "模型名称不能为空")
+		}
+		l.Models[i] = strings.TrimSpace(model)
 	}
 	return concurrency, rpm, nil
 }
@@ -115,7 +134,7 @@ func (a *admin) createKey(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	k := Key{ID: "k-" + randomHex(8), Name: name, AccountID: in.AccountID, Group: in.Group, Enabled: true, MaxConcurrency: concurrency, RPM: rpm, CreatedAt: dateStamp()}
+	k := Key{Models: in.Models, ID: "k-" + randomHex(8), Name: name, AccountID: in.AccountID, Group: in.Group, Enabled: true, MaxConcurrency: concurrency, RPM: rpm, CreatedAt: dateStamp()}
 	var secret string
 	err = a.engine.Store.editTx(func(p *Pool, tx *sql.Tx) error {
 		if k.AccountID != "" {
@@ -179,7 +198,8 @@ func (a *admin) toggleAccount(w http.ResponseWriter, r *http.Request, id string)
 }
 func (a *admin) keyAction(w http.ResponseWriter, r *http.Request, id, action string) error {
 	var in struct {
-		Enabled *bool
+		Enabled     *bool
+		From, Group string
 		keyLimits
 	}
 	if err := readInput(w, r, inputLimit, &in); err != nil {
@@ -225,12 +245,28 @@ func (a *admin) keyAction(w http.ResponseWriter, r *http.Request, id, action str
 				return reject(400, "请指定启用状态")
 			}
 			k.Enabled = *in.Enabled
+		case "group":
+			// Shared keys never follow a change to the default group. Require
+			// the admin to confirm the current scope before changing access.
+			if k.AccountID != "" {
+				return reject(409, "绑定密钥的分组由绑定账号决定")
+			}
+			if k.Group != in.From {
+				return reject(409, "密钥分组已变化，请刷新后重试")
+			}
+			if !p.hasGroup(in.Group) {
+				return reject(400, "目标分组不存在")
+			}
+			k.Group = in.Group
 		case "limits":
 			concurrency, rpm, err = in.validate(false)
 			if err != nil {
 				return err
 			}
 			k.MaxConcurrency, k.RPM = concurrency, rpm
+			if in.Models != nil {
+				k.Models = in.Models
+			}
 		}
 		return nil
 	}); err != nil {

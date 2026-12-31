@@ -200,7 +200,7 @@ func Worker(parent context.Context, in io.Reader, out io.Writer) error {
 						return ctx.Err()
 					case <-stopped:
 						return errors.New("浏览器提前退出")
-					case <-time.After(45 * time.Second):
+					case <-time.After(signupReviewWait):
 					}
 					if err := emit("review"); err != nil {
 						return err

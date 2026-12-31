@@ -74,6 +74,10 @@ func (r *runtime) supervise(ctx, probeCtx context.Context, failures <-chan error
 }
 
 func (r *runtime) waitStopped(ctx context.Context, ids ...string) error {
+	// Managed accounts have already been withdrawn synchronously after commit.
+	if r.gateway != nil {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	request := reloadRequest{ids: ids, result: make(chan error, 1)}

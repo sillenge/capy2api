@@ -9,7 +9,9 @@ export async function testSettings(writes) {
   check(tab('registration').hidden && !tab('mailbox-test') && !el('mail-views').hidden && el('mailbox-test-button').hidden && !tab('mail-index').hidden, '普通模式隐藏测试入口，保留邮箱管理');
   tab('registration').click();
   check(el('registration-panel').hidden, '关闭时不能直接切换至测试页');
-  tab('settings').click();
+  check(!el('gateway-panel').hidden && !el('registration-hint').hidden, '集成模式提供面板及注册测试提示');
+  el('registration-settings').click();
+  check(el('min-warm').closest('.setting-row').hidden && el('heartbeat-interval').closest('.setting-row').hidden, '不显示旧调度器设置');
   check(!el('settings-panel').hidden && el('settings-form').closest('main') && !document.querySelector('dialog[open]'), '设置为独立页面');
   el('developer-mode').click();
   el('settings-reset').click();
@@ -38,7 +40,7 @@ export async function testSettings(writes) {
   el('developer-mode').click();
   await save();
   tab('accounts').click();
-  el('add-button').click();
+  el('managed-add').click();
   check(el('test-account-mailbox').hidden && el('browser-test-button').hidden, '关闭后隐藏账号测试快捷方式');
   el('account-dialog').close();
   await tick();

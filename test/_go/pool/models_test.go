@@ -9,57 +9,38 @@ import (
 	"testing"
 )
 
-const exampleCatalog = `[
-  {"id":"vendor/first","name":"short"},
-  {"id":"vendor/short","name":"Example Model"},
-  {"id":"other/short","name":"short-id-duplicate"},
-  {"id":"deepseek/deepseek-v4.1-flash-1017","name":"Flash","provider":"deepseek","context":100,"maxOutput":20,"free":false}
+const (
+	flash1017      = "deepseek/deepseek-v4.1-flash-1017"
+	flashAds       = "deepseek/deepseek-v4.1-flash-ads"
+	exampleCatalog = `[
+  {"id":"vendor/first","name":"Example Model"},
+  {"id":"deepseek-v4.1-flash","name":"Old alias"},
+  {"id":"deepseek-v4.1-flash-1017","name":"Old alias"},
+  {"id":"` + flash1017 + `","name":"Flash","provider":"deepseek","context":100,"maxOutput":20},
+  {"id":"` + flashAds + `","name":"Flash Ads","provider":"deepseek","free":true}
 ]`
+)
 
 func TestModelResolution(t *testing.T) {
-	catalog := newModelCatalog([]byte(exampleCatalog), nil)
+	catalog := newModelCatalog([]byte(exampleCatalog), map[string]any{"preferAdsFree": true})
 	for _, tc := range []struct{ raw, want string }{
 		{``, fallbackModelID},
 		{`null`, fallbackModelID},
 		{`42`, fallbackModelID},
 		{`"  "`, fallbackModelID},
-		{`"vendor/first"`, "vendor/first"},
-		{`" short "`, "vendor/short"},
-		{`"EXAMPLE MODEL"`, "vendor/short"},
+		{`" vendor/first "`, "vendor/first"},
 		{`"Unlisted/model"`, "Unlisted/model"},
-		{`"Flash"`, catalogAliases[0].twin},
-		{`"deepseek-v4.1-flash-1017"`, flash1017},
-		{`"deepseek-v4.1-flash"`, flashAds},
-		{`"GLM-5.3-flash"`, "zai/glm-5.3-flash"},
-		{`"custom/model-1017"`, "custom/model-ads"},
+		{`"` + flash1017 + `"`, flash1017},
+		{`"` + flashAds + `"`, flashAds},
+		{`"zai/glm-5.3-flash"`, "zai/glm-5.3-flash"},
+		{`"custom/model-1017"`, "custom/model-1017"},
 	} {
 		if got := catalog.resolve(json.RawMessage(tc.raw)); got != tc.want {
 			t.Errorf("resolve(%q) = %q, want %q", tc.raw, got, tc.want)
 		}
 	}
-	if got := newModelCatalog([]byte(exampleCatalog), map[string]any{"preferAdsFree": false}).resolve(json.RawMessage(`"Flash"`)); got != catalogAliases[0].base {
-		t.Errorf("disabled alias: got %q", got)
-	}
 	if got := newModelCatalog([]byte(exampleCatalog), map[string]any{"defaultModel": "custom/default-1017"}).resolve(nil); got != "custom/default-1017" {
 		t.Errorf("configured default must be sent as-is: got %q", got)
-	}
-}
-
-func TestPublicModelRoutes(t *testing.T) {
-	for _, preferAds := range []bool{true, false} {
-		for _, route := range modelRoutes {
-			catalog := newModelCatalog([]byte(exampleCatalog), map[string]any{"defaultModel": route.public, "preferAdsFree": preferAds})
-			for _, name := range []string{"", route.public, route.upstream} {
-				raw, _ := json.Marshal(name)
-				if got := catalog.resolve(raw); got != route.upstream {
-					t.Errorf("resolve(%q), preferAds=%v: got %q, want %q", name, preferAds, got, route.upstream)
-				}
-			}
-			detail := chatErrorPayload(502, "模型 "+route.upstream+" 不可用", "")["error"].(map[string]any)
-			if detail["message"] != "模型 "+route.public+" 不可用" {
-				t.Errorf("unexpected model error: %v", detail)
-			}
-		}
 	}
 }
 
@@ -67,14 +48,11 @@ func TestModelCatalogPublicResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		catalog modelCatalog
-		count   int
-		first   string
-		twin    modelDetails
+		ids     string
 	}{
-		{"advertised twin", newModelCatalog([]byte(exampleCatalog), map[string]any{"preferAdsFree": false}), 5, "vendor/first", modelDetails{"Flash（广告免费版）", 100, 20, true}},
-		{"existing twin", newModelCatalog([]byte(`[{"id":"`+catalogAliases[0].twin+`","name":"already listed","provider":"deepseek","context":10,"maxOutput":5,"free":true}]`), nil), 1, "deepseek-v4.1-flash", modelDetails{"already listed", 10, 5, true}},
-		{"missing file", loadModelCatalog(filepath.Join(t.TempDir(), "missing.json"), nil), 2, fallbackModelID, modelDetails{"deepseek-v4.1-flash", 1048576, 384000, true}},
-		{"invalid JSON", newModelCatalog([]byte(`not JSON`), nil), 2, fallbackModelID, modelDetails{"deepseek-v4.1-flash", 1048576, 384000, true}},
+		{"configured models", newModelCatalog([]byte(exampleCatalog), nil), "vendor/first," + flash1017 + "," + flashAds},
+		{"missing file", loadModelCatalog(filepath.Join(t.TempDir(), "missing.json"), nil), fallbackModelID},
+		{"invalid JSON", newModelCatalog([]byte(`not JSON`), nil), fallbackModelID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -86,13 +64,30 @@ func TestModelCatalogPublicResponse(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
 				t.Fatal(err)
 			}
-			if payload.Object != "list" || len(payload.Data) != tc.count || payload.Data[0].ID != tc.first {
+			var ids []string
+			for _, model := range payload.Data {
+				ids = append(ids, model.ID)
+			}
+			if payload.Object != "list" || strings.Join(ids, ",") != tc.ids {
 				t.Fatalf("catalog: %s", w.Body)
 			}
-			if got := payload.Data[len(payload.Data)-1]; got != (listedModel{ID: "deepseek-v4.1-flash", Object: "model", OwnedBy: "deepseek", Capy: tc.twin}) {
-				t.Errorf("advertised model: %+v", got)
-			}
 		})
+	}
+}
+
+func TestGatewayRejectsUnprefixedModels(t *testing.T) {
+	f := newGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("unprefixed model forwarded to account adapter")
+		w.WriteHeader(500)
+	})
+	f.gateway.models = newModelCatalog([]byte(exampleCatalog), nil)
+	for _, model := range []string{"deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "GLM-5.3-flash", "Example Model"} {
+		body, err := json.Marshal(map[string]any{"model": model, "messages": []any{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, response := f.request(t, "first", http.MethodPost, "/v1/chat/completions", string(body))
+		expectStatus(t, code, http.StatusBadRequest, response)
 	}
 }
 

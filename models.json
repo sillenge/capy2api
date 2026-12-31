@@ -144,6 +144,14 @@
   "free": false
  },
  {
+  "id": "deepseek/deepseek-v4.1-flash-ads",
+  "name": "DeepSeek V4.1 Flash（广告免费版）",
+  "provider": "deepseek",
+  "context": 1048576,
+  "maxOutput": 384000,
+  "free": true
+ },
+ {
   "id": "google/gemini-3.6-flash",
   "name": "Gemini 3.6 Flash",
   "provider": "google",

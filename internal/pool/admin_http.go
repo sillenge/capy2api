@@ -43,6 +43,14 @@ func newAdminHandler(a *admin) http.Handler {
 	private(http.MethodPost, "mailbox-profiles/import", a.importMailboxProfiles)
 	private(http.MethodPost, "mailbox-profiles/remove", a.removeMailboxProfiles)
 	private(http.MethodPost, "browser-test", a.browserTest)
+	if a.jobs != nil && a.jobs.runtime != nil && a.jobs.runtime.panel != nil {
+		a.jobs.runtime.panel.RegisterAPI(func(method, path string, handler http.HandlerFunc) {
+			private(method, "gateway/"+path, func(w http.ResponseWriter, r *http.Request) error {
+				handler(w, r)
+				return nil
+			})
+		})
+	}
 	registerAccountRoutes(private, a)
 	registerKeyRoutes(private, a)
 	registerProxyRoutes(private, a)
@@ -74,7 +82,7 @@ func registerAccountRoutes(register registerAdminRoute, a *admin) {
 func registerKeyRoutes(register registerAdminRoute, a *admin) {
 	register(http.MethodPost, "keys", a.createKey)
 	register(http.MethodPost, "keys/batch", func(w http.ResponseWriter, r *http.Request) error { return a.batchRecords(w, r, false) })
-	for _, action := range []string{"secret", "toggle", "limits", "delete"} {
+	for _, action := range []string{"secret", "toggle", "limits", "group", "delete"} {
 		register(http.MethodPost, "keys/{id}/"+action, withRecordID(func(w http.ResponseWriter, r *http.Request, id string) error {
 			return a.keyAction(w, r, id, action)
 		}))

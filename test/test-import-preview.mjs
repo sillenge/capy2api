@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { launchGateway, stopGateways } from './gateway-fixture.mjs';
 
-async function runPreview(base, profile) {
+async function runPreview(base, profile, width) {
   const html = (await (await fetch(base + '/admin')).text()).replace('/admin/app.js', '/preview/run.js');
   const server = createServer(async (req, res) => {
     if (req.url === '/result') {
@@ -28,7 +28,7 @@ async function runPreview(base, profile) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const chrome = spawn(process.env.CAPY_TEST_CHROME || 'google-chrome', [
-    '--headless', '--disable-background-networking', `--user-data-dir=${profile}`, `http://127.0.0.1:${server.address().port}/`,
+    '--headless', `--window-size=${width},950`, '--disable-background-networking', `--user-data-dir=${profile}`, `http://127.0.0.1:${server.address().port}/`,
   ], { stdio: 'ignore' });
   try {
     const [result] = await Promise.race([
@@ -36,7 +36,7 @@ async function runPreview(base, profile) {
       once(chrome, 'exit').then(() => { throw new Error('Chrome 提前退出'); }),
     ]);
     if (result !== 'PASS') throw new Error(result);
-    console.log('✓ 使用情况分页与指标、主题与样式、会话清理、设置与开发者模式、邮箱导入、保存令牌直接读取和刷新、批量导入、注册与登录交互、注册测试模式和日志');
+    console.log(`✓ ${width}px 仪表盘、导航、账号与密钥、模型、日志、用量、主题、设置、邮箱、导入与注册交互`);
   } finally {
     server.close();
     if (chrome.kill()) await once(chrome, 'exit');
@@ -46,7 +46,8 @@ async function runPreview(base, profile) {
 const dir = mkdtempSync(join(tmpdir(), 'capy-preview-'));
 try {
   const { base } = await launchGateway(dir, join(dir, 'store'));
-  await runPreview(base, join(dir, 'chrome'));
+  await runPreview(base, join(dir, 'desktop'), 1440);
+  await runPreview(base, join(dir, 'mobile'), 420);
 } finally {
   await stopGateways();
   // Chrome helpers may still be flushing profile files after the main process exits.

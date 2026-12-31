@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"capy-proxy/internal/gateway/panel"
+	gatewayserver "capy-proxy/internal/gateway/server"
 	"capy-proxy/internal/register"
 	"capy-proxy/internal/server"
 )
@@ -20,6 +22,8 @@ import (
 type Options struct{ Root, Data, Config string }
 
 type runtime struct {
+	panel              *panel.Panel
+	gateway            *gatewayserver.Server
 	browser            *register.Config
 	options            Options
 	engine             *Engine
@@ -44,6 +48,16 @@ type runtime struct {
 }
 
 func Run(ctx context.Context, options Options) error {
+	return run(ctx, options, nil, nil, nil)
+}
+
+// RunWithGateway mounts the existing password-protected admin on the same
+// listener. Only login and browser jobs use workers in this mode.
+func RunWithGateway(ctx context.Context, options Options, httpSrv *http.Server, gw *gatewayserver.Server, ui *panel.Panel) error {
+	return run(ctx, options, httpSrv, gw, ui)
+}
+
+func run(ctx context.Context, options Options, httpSrv *http.Server, gw *gatewayserver.Server, ui *panel.Panel) error {
 	// Pdeathsig follows the creating OS thread. All child launches run on this
 	// thread, which stays alive until cleanup has waited for every child.
 	goruntime.LockOSThread()
@@ -90,17 +104,18 @@ func Run(ctx context.Context, options Options) error {
 	if _, err := proxyStore.Load(); err != nil {
 		return err
 	}
-	sockets, err := os.MkdirTemp("", "capy-pool-")
-	if err != nil {
-		return err
+	var sockets string
+	if gw == nil {
+		sockets, err = os.MkdirTemp("", "capy-pool-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(sockets)
 	}
-	defer os.RemoveAll(sockets)
 	engine := newEngine(store, config.timeout)
-	gateway := &gatewayHandler{
-		engine: engine, models: loadModelCatalog(filepath.Join(root, "models.json"), config.modelOptions),
-	}
+	defer engine.transport.CloseIdleConnections()
 	r := &runtime{
-		options: options, engine: engine, proxyStore: proxyStore,
+		panel: ui, gateway: gw, options: options, engine: engine, proxyStore: proxyStore,
 		archive: config.archive, strictModel: config.strictModel, realtime: config.realtime, host: config.host, port: config.port,
 		events: make(chan event, 256), probeDone: make(chan struct{}, 1), reloads: make(chan reloadRequest), done: make(chan struct{}),
 		socketDir: sockets, pool: p,
@@ -120,7 +135,9 @@ func Run(ctx context.Context, options Options) error {
 		}
 	}
 	defer close(r.done)
-	defer r.cleanup()
+	if gw == nil {
+		defer r.cleanup()
+	}
 	probeCtx, cancelProbes := context.WithCancel(ctx)
 	r.proxyHealth = newProxyHealthManager(probeCtx, proxyStore)
 	defer func() {
@@ -132,7 +149,15 @@ func Run(ctx context.Context, options Options) error {
 	if err = r.checkDuplicates(); err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp", net.JoinHostPort(r.host, strconv.Itoa(r.port)))
+	addr := net.JoinHostPort(r.host, strconv.Itoa(r.port))
+	if gw != nil {
+		addr = httpSrv.Addr
+		r.host, _, err = net.SplitHostPort(addr)
+		if err != nil {
+			return err
+		}
+	}
+	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
@@ -153,24 +178,43 @@ func Run(ctx context.Context, options Options) error {
 		return err
 	}
 	defer func() { cancelAdmin(); a.jobs.close() }()
-	httpServer := &http.Server{
-		Handler:           server.NewHandler(newAdminHandler(a), assets, gateway),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       5 * time.Minute,
-		IdleTimeout:       90 * time.Second,
-		MaxHeaderBytes:    1 << 20,
+	if gw != nil {
+		if err := r.attachGateway(); err != nil {
+			return err
+		}
+		gw.Start(adminCtx)
+		httpSrv.Handler = server.NewHandler(newAdminHandler(a), assets, httpSrv.Handler)
+	} else {
+		gateway := &gatewayHandler{engine: engine, models: loadModelCatalog(filepath.Join(root, "models.json"), config.modelOptions)}
+		httpSrv = &http.Server{Handler: server.NewHandler(newAdminHandler(a), assets, gateway), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 5 * time.Minute, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20}
 	}
 	defer func() {
 		// Stop accepting requests, cancel active streams, then terminate adapters.
-		httpServer.Close()
-		r.engine.transport.CloseIdleConnections()
+		httpSrv.Close()
 	}()
 	failures := make(chan error, 1)
-	go func() { failures <- httpServer.Serve(listener) }()
+	go func() { failures <- httpSrv.Serve(listener) }()
 	address := "http://" + net.JoinHostPort(r.host, strconv.Itoa(r.port))
 	fmt.Printf("号池入口已启动 %s/v1\n管理网页 %s/admin\n", address, address)
 	if a.setup != "" {
 		fmt.Printf("首次设置管理员密码，请打开 %s/admin#setup=%s\n", address, a.setup)
+	}
+	if gw != nil {
+		fmt.Println("Go 网关已启动，Capy2api 负责反代。按 Ctrl+C 停止服务。")
+		sweep := time.NewTicker(time.Minute)
+		defer sweep.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				return httpSrv.Shutdown(shutdown)
+			case err := <-failures:
+				return err
+			case <-sweep.C:
+				a.sweep()
+			}
+		}
 	}
 	fmt.Println("Go 网关已启动，账号使用独立进程和 Unix socket。按 Ctrl+C 停止全部服务。")
 	return r.supervise(ctx, probeCtx, failures, a.sweep)

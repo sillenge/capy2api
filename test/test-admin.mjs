@@ -1,4 +1,5 @@
 // 管理页回归通过本地认证服务和真实登录子进程验证，不使用真实账号。
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { createCipheriv, scryptSync } from 'node:crypto';
 import { browserSignupFixture } from './browser-signup-fixture.mjs';
@@ -161,6 +162,8 @@ const mock = http.createServer(async (req, res) => {
     return reply({ response: { sessions: [{ id: 'sess_admin', status: 'active', user: { email_addresses: [{ email_address: mockState.sessionEmail }] } }] } });
   }
   if (pathname.endsWith('/tokens')) return reply({ jwt });
+  if (pathname === '/app/models') return reply([{id: 'fixture/free', auth: 'capy', pricing: {input: 0, output: 0}}]);
+  if (pathname === '/app/orgs/org_admin/models/routing') return reply({credentials: []});
   if (pathname === '/app/me') {
     return reply(mockState.needsOnboarding
       ? { orgId: null, onboardedAt: null }
@@ -202,7 +205,7 @@ const mock = http.createServer(async (req, res) => {
     const path = `/app/orgs/org_admin/jams/${mockState.jam.jamId}`;
     if (pathname === path) return reply({ status: 'idle', servedModel: mockState.jam.model });
     if (pathname === `${path}/events`) return reply({ items: [{ id: 'event-1', kind: 'assistant',
-      payload: { blocks: [{ type: 'text', text: 'login relay ok' }] } }] });
+      payload: { actor: {type:'agent'}, usage: {inputTokens: 8, outputTokens: 3}, blocks: [{ type: 'tool_use', toolName: 'message_user', args: {state: 'final', text:'login relay ok'} }] } }] });
     if (pathname === '/app/orgs/org_admin/jams/archive') return reply({});
   }
   if (pathname === '/app/devices/enroll') {
@@ -292,6 +295,63 @@ try {
     const response = await fetch(base + '/admin/api/overview', { headers: { origin: 'http://malicious.invalid', cookie } });
     assert.equal(response.headers.get('access-control-allow-origin'), null);
   });
+  await test('统一面板使用原有会话和 CSRF，原生 API 仍需独立鉴权', async () => {
+    const redirect = await fetch(base + '/panel/', { redirect: 'manual' });
+    assert.equal(redirect.status, 302);
+    assert.equal(redirect.headers.get('location'), '/admin');
+    assert.equal((await fetch(base + '/panel/api/keys', { headers: { cookie } })).status, 401);
+    await request('/gateway/config', undefined, { status: 401, headers: { cookie: '' } });
+    await request('/gateway/config', {}, { status: 403, headers: { 'x-csrf-token': '' } });
+    await request('/gateway/config', {}, { status: 403, headers: { origin: 'https://example.invalid' } });
+    for (const route of ['overview?view=home', 'request_metrics', 'request_logs', 'logs', 'usage']) {
+      await request('/gateway/' + route);
+    }
+  });
+  await test('统一面板管理直连密钥，模型范围生效、旧版本写入被拒绝、编辑不回传明文', async () => {
+    const { value: cfg } = await request('/gateway/config');
+    assert.equal(cfg.writable, true);
+    await request('/gateway/config', { models: { allow: ['fixture', 'other'] } });
+    const { value: before } = await request('/gateway/keys');
+    assert.deepEqual(before.keys, []);
+    const key = 'sk-fixture-direct-example-only';
+    const headers = { authorization: `Bearer ${key}` };
+    const spec = { name: 'fixture', models: ['fixture'], rpm: 50 };
+    await request('/gateway/keys', { revision: before.revision, keys: [{ ...spec, key }] });
+    const { value: { native } } = await request('/overview');
+    assert.equal(native.keys[0].name, spec.name);
+    assert.ok(!JSON.stringify(native).includes(key));
+    assert.notEqual(native.revision, before.revision);
+    await request('/gateway/keys', {}, { status: 400 });
+    await request('/gateway/keys', { revision: before.revision, keys: [] }, { status: 409 });
+    const catalog = () => fetch(base + '/v1/models', { headers });
+    assert.deepEqual((await (await catalog()).json()).data.map(m => m.id), ['fixture']);
+    for (const disabled of [true, false]) {
+      const { value: { revision } } = await request('/gateway/keys');
+      await request('/gateway/keys', { revision, keys: [{ ...spec, disabled }] });
+      assert.equal((await catalog()).status, disabled ? 401 : 200);
+    }
+    const { value: { revision } } = await request('/gateway/keys');
+    await request('/gateway/keys', { revision, keys: [] });
+    assert.equal((await catalog()).status, 401);
+    await request('/gateway/config', { models: { ...cfg.models, allow: cfg.models.allow || [] } });
+  });
+  await test('直连账号与分组账号共用管理入口，启停、脱敏和删除即时生效', async () => {
+    const uid = 'user_direct';
+    const file = path.join(store.POOL_DIR, 'gateway', 'auths', `capy-${uid}.json`);
+    const session = 'sess_fixture_direct_example_only';
+    store.privateJson(file, { uid, email: 'direct@example.test', session_id: session, enabled: false });
+    for (const enabled of [true, false]) {
+      await request(`/gateway/accounts/${uid}/${enabled ? 'enable' : 'disable'}`, {});
+      const { value } = await request('/overview');
+      assert.equal(value.native.accounts[0].enabled, enabled);
+      assert.equal(value.accounts.length, 0);
+      assert.ok(!JSON.stringify(value).includes(session));
+      await request('/account-login', { email: 'DIRECT@example.test' }, { status: 409 });
+    }
+    await request(`/gateway/accounts/${uid}/remove`, {});
+    assert.deepEqual((await request('/overview')).value.native.accounts, []);
+    assert.equal(fs.existsSync(file), false);
+  });
   await test('开发者模式默认关闭，保存后开启测试接口，旧版心跳设置不会覆盖开关', async () => {
     const email = 'demo@example.test';
     const initial = (await request('/overview')).value.settings;
@@ -339,6 +399,24 @@ try {
   });
   await testBatch({ test, request, jobUntil, completed, store, base, account, secondAccount, key });
   await testAssets({ test, base });
+  await test('离线密码重置需要独占锁，撤销记住的会话并保留账号与密钥', async () => {
+    const next = '  test new password  ';
+    const reset = input => spawnSync(path.join(root, 'start.sh'), ['--reset-admin-password', '--data', store.POOL_DIR], { input, encoding: 'utf8', timeout: 5000 });
+    await auth('/login', { password, remember: true });
+    const before = store.rawState('', 'pool');
+    assert.equal(reset(next).status, 1, '运行中不得重置');
+    await stop(gateway);
+    assert.equal(reset('short').status, 1);
+    const result = reset(next);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(!(result.stdout + result.stderr).includes(next.trim()));
+    assert.equal(store.rawState('', 'pool'), before);
+    gateway = await launch();
+    await request('/overview', undefined, { status: 401 });
+    await request('/login', { password }, { status: 401 });
+    await auth('/login', { password: next });
+    assert.equal((await request('/overview')).value.capy2api, true);
+  });
   await test('旧 Node 管理密码与加密密钥跨版本兼容，Go 写入保留额外字段', async () => {
     await stop(gateway);
     const data = path.join(temp, 'legacy');
@@ -360,7 +438,7 @@ try {
     assert.equal(setupToken, undefined);
     await request('/overview', undefined, { status: 401 });
     await auth('/login', { password });
-    assert.equal((await fetch(base + '/health', { headers: { authorization: `Bearer ${secret}` } })).status, 200);
+    assert.equal((await fetch(base + '/v1/models', { headers: { authorization: `Bearer ${secret}` } })).status, 200);
     assert.equal((await request('/keys/node-key/secret', {})).value.secret, secret);
     await request('/settings', { heartbeatIntervalSeconds: 123 });
     assert.deepEqual(old.loadPool().extra, { value: 1 });
@@ -369,7 +447,7 @@ try {
     await request('/keys/node-key/delete', {});
     assert.equal(store.authenticate(old.loadPool(), secret), null);
     assert.equal(old.loadPool().keys.length, 0);
-    assert.equal((await fetch(base + '/health', { headers: { authorization: `Bearer ${secret}` } })).status, 401);
+    assert.equal((await fetch(base + '/v1/models', { headers: { authorization: `Bearer ${secret}` } })).status, 401);
     await stop(gateway);
     gateway = await launch(data);
     await auth('/login', { password });

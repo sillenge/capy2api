@@ -1,3 +1,4 @@
+import { accounts } from './inventory.js';
 import { fillAddressPicker } from './mailbox/profiles.js';
 import { $, toast } from './ui.js';
 import { state } from './state.js';
@@ -115,7 +116,7 @@ function parseSignupEmails(source) {
     rows = parsed;
   }
   if (!rows.length || rows.length > 100) throw new Error('请填写 1 至 100 个邮箱');
-  const seen = new Set(state.accounts.map(account => account.email?.toLowerCase()));
+  const seen = new Set(accounts().map(account => account.email?.toLowerCase()));
   const emails = [];
   const mailboxes = new Map();
   const passwords = new Map();

@@ -1,7 +1,32 @@
 export const report = window.fetch.bind(window);
 export const writes = [];
+export const sharedKeys = [];
 export const mailboxReplies = [];
 const saved = new Map();
+export const native = { accounts: [], keys: [], writable: true, revision: 'fixture' };
+function gateway(route, body) {
+  const event = { time: new Date(Date.now() - 30000), ok: true, model: 'fixture-model', duration_ms: 84 };
+  switch (route) {
+    case 'overview': return { pool: { strategy: 'round-robin' }, server: {} };
+    case 'request_metrics': return { completed: 4, succeeded: 3, failed: 1, success_rate: 0.75, by_key: { 'fixture-key': { requests: 4, success_rate: 0.75 } }, recent: [event] };
+    case 'request_logs': return { enabled: true, entries: [event] };
+    case 'logs': return { entries: [{ ts: event.time, ch: 'sys', text: 'fixture-log' }] };
+    case 'models': return { free: [{ id: event.model }] };
+    case 'config': return { writable: true, models: { ads_only: true } };
+    case 'login/start': return { login_id: 'fixture-login' };
+    case 'login/verify':
+      if (body.login_id !== 'fixture-login') throw new Error('登录流程不匹配');
+      native.accounts = [{ uid: 'fixture', email: 'direct@example.test', healthy: true, enabled: true }];
+      return { ok: true };
+    case 'keys':
+      if (body.revision !== native.revision) throw new Error('密钥列表已变化');
+      native.keys = body.keys.map(({ key, ...spec }) => ({ ...spec, key_masked: 'sk-c…stub' }));
+      native.revision += '1';
+      return { ok: true };
+    case 'usage': return { accounts: [] };
+    default: throw new Error(`未知网关接口 ${route}`);
+  }
+}
 let browserJob;
 let windowPreviews = 0;
 let settings = { heartbeatIntervalSeconds: 1800, developerMode: false, loginConcurrency: 5, registrationConcurrency: 1 };
@@ -10,6 +35,7 @@ let defaultGroup = 'default';
 window.fetch = async (url, { body, signal } = {}) => {
   if (url.startsWith('blob:')) return report(url);
   if (body) writes.push({ url, body: JSON.parse(body) });
+  if (url.startsWith('/admin/api/gateway/')) return { ok: true, json: () => gateway(url.slice('/admin/api/gateway/'.length).split('?')[0], body && JSON.parse(body)) };
   if (url.endsWith('/accounts/existing/heartbeat')) return { ok: true, json: () => ({ healthy: true, elapsedMs: 42 }) };
   if (url.endsWith('/mailbox-profiles')) return { ok: true, json: () => [...saved.values()] };
   if (url.endsWith('/mailbox-profiles/import')) {
@@ -56,6 +82,12 @@ window.fetch = async (url, { body, signal } = {}) => {
     const { group, mode } = JSON.parse(body);
     accountGroups = accountGroups.filter(name => name !== group);
     return { ok: true, json: () => ({ groups: accountGroups, defaultGroup, moved: mode === 'move' ? 1 : 0, deleted: mode === 'delete' ? 1 : 0, revokedKeys: 0 }) };
+  }
+  if (url.endsWith('/keys/shared/group')) {
+    const { from, group } = JSON.parse(body);
+    if (sharedKeys[0].group !== from) throw new Error('未校验原分组');
+    sharedKeys[0].group = group;
+    return { ok: true, json: () => ({ ok: true }) };
   }
   if (url.endsWith('/accounts/move')) {
     const { ids } = JSON.parse(body);
@@ -114,7 +146,7 @@ window.fetch = async (url, { body, signal } = {}) => {
     return { ok: true, json: () => job };
   }
   const data = (url.endsWith('/session') || url.endsWith('/login')) ? { authenticated: true, csrf: 'test' }
-    : url.endsWith('/overview') ? { browserTest: true, browserWindow: true, jobs: browserJob ? [browserJob] : [], pools: { registration: { limit: 1, running: 0, queued: 0, threads: [] }, login: { limit: 5, running: 0, queued: 0, threads: [] } }, accounts: [{ id: 'existing', enabled: true, ready: true, usage: { inputTokens: 999000000, outputTokens: 1000000, cachedInputTokens: 2500, failures: 1 }, email: 'existing@example.test', group: 'default', passwordSaved: false, mailboxSaved: true, jobId: 'job-log', lastLog: '账号已加入号池' }], keys: [], groups: accountGroups, defaultGroup, settings }
+    : url.endsWith('/overview') ? { capy2api: true, native, browserTest: true, browserWindow: true, jobs: browserJob ? [browserJob] : [], pools: { registration: { limit: 1, running: 0, queued: 0, threads: [] }, login: { limit: 5, running: 0, queued: 0, threads: [] } }, accounts: [{ id: 'existing', name: '测试账号', active: 0, maxConcurrency: 2, enabled: true, ready: true, usage: { inputTokens: 999000000, outputTokens: 1000000, cachedInputTokens: 2500, failures: 1 }, email: 'existing@example.test', group: 'default', passwordSaved: false, mailboxSaved: true, jobId: 'job-log', lastLog: '账号已加入号池' }], keys: sharedKeys.map(k => ({ ...k })), groups: accountGroups, defaultGroup, settings }
     : { id: 'test', signup: true, state: 'complete' };
   return { ok: true, json: () => data };
 };

@@ -154,13 +154,18 @@ func (h *gatewayHandler) chat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	model := h.models.resolve(fields["model"])
+	if !hasModelPrefix(model) {
+		server.OpenAIError(w, 400, "请使用包含提供商前缀的完整模型 ID（provider/model）", "invalid_request_error")
+		return
+	}
 	queued := time.Now()
 	lease := h.reserve(w, r, p, k, body)
 	if lease == nil {
 		return
 	}
 	lease.queuedAt = queued
-	h.forwardChat(w, r, lease, body, fields)
+	h.forwardChat(w, r, lease, body, fields, model)
 }
 
 const timeoutRetries = 2
@@ -205,8 +210,7 @@ const (
 	attemptTimeout
 )
 
-func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lease *lease, body chatBody, fields map[string]json.RawMessage) {
-	resolvedModel := h.models.resolve(fields["model"])
+func (h *gatewayHandler) forwardChat(w http.ResponseWriter, r *http.Request, lease *lease, body chatBody, fields map[string]json.RawMessage, resolvedModel string) {
 	requestStarted := lease.queuedAt
 	if requestStarted.IsZero() {
 		requestStarted = time.Now()

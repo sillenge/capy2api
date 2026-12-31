@@ -30,6 +30,19 @@ func duplicateReason(email string, pending bool) string {
 	return "此邮箱已导入"
 }
 
+// Native and grouped accounts share an inventory, including disabled accounts.
+func (q *loginQueue) directEmails() map[string]bool {
+	known := map[string]bool{}
+	if gw := q.runtime.gateway; gw != nil {
+		for _, row := range gw.ManagedStatus() {
+			if email := normalizedEmail(row.Email); row.ManagedID == "" && email != "" {
+				known[email] = true
+			}
+		}
+	}
+	return known
+}
+
 // enqueue creates the account record before any network login starts. The
 // account stays disabled while its credentials are being obtained, so a
 // failed login can remain visible and be retried from the account list.
@@ -46,7 +59,7 @@ func (q *loginQueue) enqueue(inputs []loginInput, skipDuplicates bool) ([]jobVie
 		return nil, nil, err
 	}
 
-	knownEmails := map[string]bool{}
+	knownEmails := q.directEmails()
 	for _, account := range p.Accounts {
 		if email := storedAccountEmail(q.runtime.engine.Store.db, account); email != "" {
 			knownEmails[email] = true

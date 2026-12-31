@@ -156,9 +156,19 @@ function signupStep({ step, site, bootstrap, account, code }) {
   if (dismissPasswordSavePrompt()) return 'wait';
 
   // Onboarding pages sometimes ignore the first click while a request is in
-  // flight. Retry Continue/Skip every 45s until the next step's text appears.
-  const retryClickInterval = 45000;
-  const clickDue = (key, control) => {
+  // flight. Re-check the expected title and control before every click, then
+  // retry every 15s until the next step's text appears.
+  const retryClickInterval = 15000;
+  const onTitle = title => norm(document.body?.innerText || '').includes(norm(title));
+  const isChosen = el => {
+    const control = el.closest('button,[role="radio"],[role="checkbox"],label') || el;
+    if (control.matches('input')) return control.checked;
+    if (control.getAttribute('aria-checked') === 'true' || control.getAttribute('aria-pressed') === 'true') return true;
+    return Boolean(control.querySelector('input[type="radio"]:checked,input[type="checkbox"]:checked'));
+  };
+  const clickDue = (key, title, labels) => {
+    if (!onTitle(title)) return false;
+    const control = findControl(labels);
     if (!control) return false;
     const last = state[key] || 0;
     if (last && Date.now() - last < retryClickInterval) return false;
@@ -199,19 +209,12 @@ function signupStep({ step, site, bootstrap, account, code }) {
       state.registrationCompleteReported = true;
       return 'completed';
     }
-    const next = findControl(['continue']);
-    if (!state.justMeChosen || !next) {
-      if (!state.justMeChosen || Date.now() - (state.justMeClickedAt || 0) > 1500) {
-        const option = findControl(['just me']);
-        if (option) {
-          clickControl(option);
-          state.justMeChosen = true;
-          state.justMeClickedAt = Date.now();
-        }
-      }
+    const option = findControl(['just me']);
+    if (option && !isChosen(option)) {
+      clickDue('justMeClickedAt', 'who is this workspace for', ['just me']);
       return 'wait';
     }
-    clickDue('workspaceForClickedAt', next);
+    clickDue('workspaceForClickedAt', 'who is this workspace for', ['continue']);
     return 'wait';
   }
 
@@ -227,35 +230,27 @@ function signupStep({ step, site, bootstrap, account, code }) {
       typeValue(nameInput, name);
       return 'wait';
     }
-    const next = findControl(['continue']);
-    if (!next) return 'wait';
-    clickDue('workspaceNameClickedAt', next);
+    clickDue('workspaceNameClickedAt', 'what should we call you', ['continue']);
     return 'wait';
   }
 
   if (step === 'subscription') {
     if (bodyText.includes('connect github')) return 'done';
     if (!bodyText.includes('bring a model subscription')) return 'wait';
-    const next = findControl(['continue']);
-    if (!next) return 'wait';
-    clickDue('subscriptionClickedAt', next);
+    clickDue('subscriptionClickedAt', 'bring a model subscription', ['continue']);
     return 'wait';
   }
 
   if (step === 'github') {
     if (bodyText.includes('a few things worth turning on')) return 'done';
     if (!bodyText.includes('connect github')) return 'wait';
-    const skip = findControl(['skip', 'skip for now', 'not now']);
-    if (!skip) return 'wait';
-    clickDue('githubClickedAt', skip);
+    clickDue('githubClickedAt', 'connect github', ['skip', 'skip for now', 'not now']);
     return 'wait';
   }
 
   if (step === 'features') {
     if (!bodyText.includes('a few things worth turning on')) return 'done';
-    const next = findControl(['continue']);
-    if (!next) return 'wait';
-    clickDue('featuresClickedAt', next);
+    clickDue('featuresClickedAt', 'a few things worth turning on', ['continue']);
     return 'wait';
   }
 

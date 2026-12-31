@@ -1,10 +1,85 @@
 # Capy-Proxy
 
+默认服务用 **Capy2api** 处理模型发现、对话、流式输出和账号调度。所有管理功能都在原项目的 `/admin`，只需管理员密码，不需要额外运行 Capy2api 或保留其源码目录。
+
+## 启动与登录
+
+在 Linux 上安装 Go 1.24+。升级前停止旧进程，备份整个 `data/`（包括数据库和 `mailbox.key`）。在项目目录执行：
+
+```sh
+./build.sh
+./start.sh
+```
+
+- **停止和重启：** 在另一个终端运行 `./start.sh stop`，或用 `./start.sh restart` 等待旧进程退出后在当前终端前台启动。服务未运行时，`restart` 直接启动。自定义数据目录时，请传入相同的 `--data` 或设置 `CAPY_RELAY_DATA`；重启时需重新指定其他自定义启动参数。
+- **日常管理：** 打开 `http://127.0.0.1:8787/admin`，沿用原管理员密码。没有设置过密码时，用服务启动终端输出的一次性链接设置密码。忘记密码时，先停止服务，在主机上运行 `./reset-admin-password.sh`，按提示输入两次新密码，然后 `./start.sh`。使用自定义数据目录时重置命令和服务要指定同一个 `--data` 或 `CAPY_RELAY_DATA`。重置会撤销原管理员会话，不会重置访问密钥或删除账号。
+- **客户端 API 基址（Base URL）：** `http://127.0.0.1:8787/v1`。浏览器打开 `/v1` 或 `/v1/` 只显示接口说明。验证密钥请携带 `Authorization: Bearer <密钥>` 请求 `GET /v1/models`。如果客户端自动添加 `/v1`，只填 `http://127.0.0.1:8787`，避免路径重复。
+- **旧入口：** `/panel/` 自动跳转到 `/admin`。旧脚本调用 `/panel/api/*` 仍需网关主密钥（`data/gateway/config.json` 的 `api_key`）。不要分发主密钥或把它当成管理员密码。浏览器使用管理员会话和 CSRF 保护的接口，无需填入网关主密钥。
+
+## 统一控制台
+
+- **仪表盘、运行指标、运行日志、请求归档：** 查看全局账号状态、请求趋势、成功率、延迟、缓存与队列。趋势基于最近的请求样本；归档需在网关配置设置 `log.archive: true` 后重启。
+- **账号管理：** 「添加账号」默认使用 Capy2api 直连登录，支持密码、邮箱验证码或粘贴会话凭据。需要注册、指定分组或使用保存的邮箱时，选择「注册与分组导入」或「批量导入」。两类账号在同一张表内，可搜索、筛选、测试、启停或删除。
+- **访问密钥：** 「直连池」使用原生账号；「共享号池」仅使用所选分组；绑定账号的密钥只能使用指定账号。直连密钥仅在创建时显示明文。两类密钥均可单独设置并发、每分钟请求数和模型白名单（如 `provider/*`）。「模型策略」控制全局模型列表。
+- **用量统计：** 可手动查询直连账号的上游费用和余额，分组账号保留本地请求与 Token 统计。原 IP 代理池、邮箱管理和注册测试仍在侧栏中。
+
+原生账号与密钥保留在 `data/gateway/`，原项目分组账号及密钥保留在 `data/capy-proxy.sqlite3`。两类账号共用 Capy2api 调度器，权限不互通。无需运行 `cmd/migrate`，也不会将 SQLite 凭据复制到 JSON。请勿重复导入同一账号；存在重复 UID 时优先使用直连记录。
+
+### 密钥能列出模型却无法对话
+
+`/readyz` 反映全局健康状态，`/v1/models` 返回模型目录，都不能保证当前密钥有可调度的账号。遇到 `503 no available capy account`，先检查「访问密钥」的状态和使用范围：
+
+- **共享密钥**不会跟随默认分组变化或账号移动。如果原分组为空，可点「更改分组」，选择有可用账号的目标组。原密钥值不变，所有持有该密钥的客户端都会改用新组。
+- **绑定密钥**跟随绑定账号，请检查账号是否启用、凭据及设备是否在线。**直连密钥**只使用直连池，不能调用分组账号。
+- 如果是 `401 invalid_api_key`，请检查客户端是否使用了完整的已启用密钥，而不是列表中的脱敏前缀。客户端建议使用 `Authorization: Bearer <密钥>`。
+
+## 注册测试与邮箱管理
+
+在 `/admin` 打开「设置 → 开发者模式 → 保存设置」，侧栏会显示「注册测试」，「邮箱管理」内显示「接码测试」。注册测试和正式添加账号是不同入口。建议先运行本地演示，不向官网提交数据。运行浏览器测试需安装 Ant Browser 服务程序和 Chrome。将以下 `browserTest` 合并到项目根目录 `config.json`，按实际位置改路径后重启：
+
+```json
+{
+  "browserTest": {
+    "enabled": true,
+    "server": "../Ant-Browser/build/bin/ant-browser-server",
+    "chrome": "../Ant-Browser/chrome/chrome"
+  }
+}
+```
+
+路径相对项目根目录，也可以填绝对路径。窗口模式需要服务主机有图形桌面。从 TTY 启动时，若未设置 `DISPLAY` 和 `WAYLAND_DISPLAY`，`start.sh` 会检查当前用户的 `$XDG_RUNTIME_DIR/wayland-0` 套接字。若使用其他显示器会话，请在对应的桌面终端执行 `./start.sh restart`。不装浏览器仍可使用密码登录、账号管理、邮箱和密钥等功能。`--admin-config` 或 `CAPY_ADMIN_CONFIG` 可指定其他后台配置文件。
+
+## 反代与部署
+
+- 客户端基址为 `http://127.0.0.1:8787/v1`，使用客户端密钥请求 `/v1/models`。支持 `/v1/chat/completions`、`/v1/responses`、`/v1/messages` 和 `/v1/messages/count_tokens`，兼容 `/models`、`/chat/completions`。默认只开放上游识别为免费的模型。`/healthz`（别名 `/health`）和 `/readyz` 分别检查进程和全局账号池，均无需鉴权。
+- 新建对话始终使用账号绑定的 `device.deviceId` 和 `workspace.kind=worktree`，不回退到云机器。更换设备后会新建对话。手动心跳只检查会话，不代表设备在线。
+- **设备隧道模式**：在 `data/gateway/config.json` 中设置 `device_tunnel.enabled: true` 后重启。网关为有设备凭据的账号建立长连接，收到 `session-config` 并发送 `ready` 后才允许对话；断线自动重连。请求最多等待 15 秒，超时返回 `503 device_tunnel_not_ready`。直连账号缺少设备凭据时，请在「账号管理」点击「注册设备」。可通过 `/readyz` 查看 `device_online` 和 `healthy_accounts`。隧道允许远端操作工作区文件，请使用隔离目录，保持 `allow_bash: false`。新安装默认不启用隧道，需要由外部设备保持在线。
+- 原后台 IP 代理池用于登录等管理任务，不控制网关对话出口。旧版冷热池、定时心跳和账号常驻子进程不参与反代。
+- `--data` 或 `CAPY_RELAY_DATA` 指定数据根目录（默认 `data`）。网关在其 `gateway/` 子目录运行，`auth_dir` 和 `data_dir` 相对于该目录。`--config` 或 `CAPY_CONFIG_FILE` 可指定网关配置（相对项目根目录），格式见 `config.example.json`。监听地址由网关 `listen` 控制，可用 `CAPY_PROXY_BIND` 临时覆盖。不要将项目根目录的后台配置当作网关配置。
+- Docker 使用 `./deploy-docker.sh`，默认只发布到宿主机 `127.0.0.1:8787`，挂载 `/app/data`。可用 `CAPY_ADMIN_CONFIG` 指定只读挂载到 `/app/config.json` 的后台配置。基础镜像不包含 Ant Browser、Chrome 和桌面环境；需要浏览器时推荐直接在宿主机运行，或另行提供容器内可执行的程序、路径及依赖。
+- `npm test` 运行构建、Go 竞态检查、vet、网关模拟上游和后台回归测试。`npm run test:preview` 需要 Chrome。指定 `CAPY_TEST_ANT_SERVER` 与 `CAPY_TEST_CHROME` 后运行 `npm run test:admin` 可增加模拟注册站点与真实浏览器的联调。测试均使用临时数据。
+
+### sub2api 在 Docker 中，Capy-Proxy 在宿主机
+
+sub2api 后端发起「获取上游模型」请求。容器中的 `127.0.0.1` 指向容器自身，不是宿主机。保留 Capy-Proxy 对 `127.0.0.1:8787` 的监听，另开终端运行以下命令（Linux、Bash、Go、socat、本机 Docker 和本地 `alpine:3.21` 镜像）：
+
+```sh
+./sub2api-bridge.sh sub2api-local-app-1  # 换成实际应用容器名
+```
+
+sub2api 的 Base URL 填 `http://127.0.0.1:8787/v1`；自适应模式填写 Chat Completions 对应的基址。使用 Capy-Proxy 的客户端访问密钥，不要使用主密钥。宿主机浏览器仍访问 `http://127.0.0.1:8787/admin`。自定义端口时，启动脚本前设置 `CAPY_BRIDGE_PORT` 为宿主机网关端口。
+
+脚本启动一个与应用共享网络命名空间的临时容器，仅监听容器内的回环地址，通过 Unix 套接字连接宿主机。不发布 Docker 端口，不在网桥或局域网监听。仅转发 `/v1` 说明、模型列表与对话接口，不转发管理页面。按 `Ctrl+C` 或停止应用容器会关闭桥接；重建或重启容器后，请重新运行脚本。可选集成测试：`CAPY_TEST_SUB2API_CONTAINER=sub2api-local-app-1 python3 test/gateway-smoke.py`（容器需有 `wget`，使用临时网关和测试密钥）。
+
+<details>
+<summary>旧版说明（仅适用于 cmd/legacy，不适用于默认网关）</summary>
+
+
 在 Linux 服务器上管理自己或经授权的 Capy 账号。管理员在网页维护共享号池和发放 API 密钥，使用者只需要统一的 OpenAI 兼容 API 地址与自己的密钥。服务器不需要桌面环境；只有可选的 Ant Browser 测试需要 Chrome。
 
 ## 安装和启动
 
-依赖：Linux、Git（设备工作区需要）和 Go 1.24+（仅从源码构建需要）。SQLite 内嵌在 Go 二进制里，不需要安装 SQLite 命令行、数据库服务、Node.js、Python 或桌面环境。部署预编译程序时不需要 Go 工具链，也无需 `flock` 命令。
+依赖：Linux、Git（设备工作区需要）和 Go 1.24+（仅从源码构建需要）。SQLite 内嵌在 Go 二进制里，不需要安装 SQLite 命令行、数据库服务、Node.js、Python 或桌面环境。
 
 ```sh
 ./build.sh
@@ -267,7 +342,7 @@ JSON 数组也可以增加顶层 `password` 字段，按 **Capy 账号密码** �
 1. 在「邮箱管理」导入带 Refresh Token 的 Outlook 邮箱后，无需逐个授权；到「注册测试」的「准备官网注册测试账号」卡片，从下拉列表选择邮箱。列表按邮箱地址去重，并提示没有保存 Outlook 令牌的邮箱；已入池的账号不能重复注册。空收件箱也可选择。刷新网页后仍可选择已保存令牌的邮箱，浏览器插件只收到邮箱地址和独立的注册密码。填写独立注册密码（留空生成 16 位随机密码），点「确认测试账号」并保存密码。此时还没有发送注册请求。
 2. 选择模式，点击「开始官网注册测试」。Ant Browser 直接导航到官网 `/sign-up`，跳过首页和登录页。请求头由 Chrome 生成，不伪造来源。注册对话框可用后即填写邮箱和密码，点击一次 **Continue**，不等待整页资源加载完毕。如果官网提示 **That email address is taken. Please try another**，测试会停止并把该邮箱已完成注册的结果告知主进程，同时在任务日志中记录「邮箱已被注册」；如果 200 秒内没有任何响应，会再次点击 Continue。任务启动或离开本页会清空草稿。
 3. 看到官网验证码输入框后，自动化程序向 Capy-Proxy 主进程请求验证码。主进程自动用该邮箱保存的 Outlook 令牌登录 IMAP（不依赖管理页保持打开），只读检查本次 Continue 后新到且收件人匹配的 Capy 验证邮件，最多等待约两分钟，并在当前测试阶段结束时停止。任务日志会记录连接、认证、打开文件夹、读取、识别结果以及识别到的六位验证码。识别到最新六位验证码后，主进程直接将其回复给测试进程，由测试进程点击验证码输入框，再写入单框或六格验证码框并触发输入事件。
-4. 验证码填入后，测试进程继续完成官网工作区引导：在「Who is this workspace for」选择 **Just me** 并点击 Continue；在「What should we call you?」填写邮箱 `@` 前的内容并点击 Continue；在「Bring a model subscription」点击 Continue；在「Connect GitHub」点击 Skip；在「A few things worth turning on」点击 Continue。只要出现「Who is this workspace for」，即视为邮箱注册完成，即使后续浏览器超时或异常退出，任务仍按注册完成返回，账号初始引导由账号选项卡中的登录检查兜底补全。每个引导步骤点击后若 45 秒内未出现下一步文字，会自动再次点击 Continue 或 Skip，直到进入下一步或任务退出。若自动取码失败，仍可在管理页回复框中手动输入六位测试数字并点击「手动回复并填入验证码」；但收信邮箱登录连续重试 3 次仍失败时，任务会判定该邮箱无法进行登录，立即失败并销毁 Ant Browser 实例。窗口模式最多停留 45 秒，命令行模式完成后自动清理。页面脚本仍能读取输入内容，请勿使用真实验证码。测试结束后账号不会自动加入号池。
+4. 验证码填入后，测试进程继续完成官网工作区引导：在「Who is this workspace for」选择 **Just me** 并点击 Continue；在「What should we call you?」填写邮箱 `@` 前的内容并点击 Continue；在「Bring a model subscription」点击 Continue；在「Connect GitHub」点击 Skip；在「A few things worth turning on」点击 Continue。只要出现「Who is this workspace for」，即视为邮箱注册完成，即使后续浏览器超时或异常退出，任务仍按注册完成返回，账号初始引导由账号选项卡中的登录检查兜底补全。每个引导步骤点击前都会重新检查页面标题和所需按钮，点击后 15 秒未出现下一步文字会自动再次检查并点击 Continue 或 Skip，直到进入下一步或任务退出。若自动取码失败，仍可在管理页回复框中手动输入六位测试数字并点击「手动回复并填入验证码」；但收信邮箱登录连续重试 3 次仍失败时，任务会判定该邮箱无法进行登录，立即失败并销毁 Ant Browser 实例。窗口模式最多停留 8 秒，命令行模式完成后自动清理。页面脚本仍能读取输入内容，请勿使用真实验证码。测试结束后账号不会自动加入号池。
 
 如果官网要求人机验证、拒绝表单或未出现验证码输入框，程序不会重试提交或跳过验证。按钮尚未出现或暂不可用时会继续等待，浏览器报告主页面加载错误时停止。官网注册测试和本地演示每个步骤最多等待 300 秒（包括等待回复测试码）；确认一个步骤完成后，下一个步骤重新获得 300 秒。任务不设总时限，可以随时取消。已提交的表单无法通过取消撤回。
 
@@ -403,3 +478,5 @@ node test/test-admin.mjs
 ## 许可
 
 [MIT](LICENSE)
+
+</details>

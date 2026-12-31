@@ -15,6 +15,7 @@
   ],
   "files": [
     "start.sh",
+    "reset-admin-password.sh",
     "build.sh",
     "deploy-docker.sh",
     "Dockerfile",
@@ -27,14 +28,15 @@
     "cmd/",
     "internal/",
     "go.mod",
-    "go.sum"
+    "go.sum",
+    "test/"
   ],
   "scripts": {
     "build": "./build.sh",
-    "test": "./build.sh && go test -race ./... && go vet ./... && python3 test/test-linux.py && node test/test-pool.mjs && node test/test-admin.mjs",
+    "test": "./build.sh && go test -race ./... && go vet ./... && python3 test/gateway-smoke.py && node test/test-admin.mjs",
     "test:go": "go test -race ./...",
-    "test:linux": "python3 test/test-linux.py",
-    "test:pool": "node test/test-pool.mjs",
+    "test:linux": "./build.sh && python3 test/gateway-smoke.py",
+    "test:pool": "go build -o bin/capy-legacy ./cmd/legacy && CAPY_PROXY_BIN=\"$PWD/bin/capy-legacy\" node test/test-pool.mjs",
     "test:preview": "./build.sh && node test/test-import-preview.mjs",
     "test:admin": "node test/test-admin.mjs"
   },

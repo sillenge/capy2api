@@ -1,6 +1,10 @@
 <section id="usage-panel" aria-label="使用情况" hidden>
+  <section class="console-card" data-gateway hidden>
+    <div class="card-header"><h2>上游用量与余额</h2><button type="button" class="secondary" id="fetch-billing">刷新余额</button></div>
+    <div class="table-scroll"><table><thead><tr><th>账号</th><th>今日费用</th><th>输入 / 输出 Token</th><th>余额</th></tr></thead><tbody id="billing-body"><tr><td colspan="4" class="muted">按需查询拥有上游 API Key 的直连账号。</td></tr></tbody></table></div>
+  </section>
   <div class="usage-toolbar">
-    <div><h2>最近 24 小时</h2><p class="muted">统计来自实际请求记录；仅展示上游提供的 token 与缓存数据。</p></div>
+    <div><h2>分组账号 · 最近 24 小时</h2><p class="muted">统计来自实际请求记录；仅展示上游提供的 token 与缓存数据。</p></div>
     <div class="usage-actions">
       <button id="probe-proxies" class="secondary" type="button">探测出口 IP</button>
       <button id="usage-refresh" class="primary" type="button">

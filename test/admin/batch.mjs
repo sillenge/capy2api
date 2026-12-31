@@ -7,7 +7,7 @@ export async function testBatch({ test, request, jobUntil, completed, store, bas
     const first = (await request('/keys', { name: '批量测试一' }, { status: 201 })).value;
     const second = (await request('/keys', { name: '批量测试二' }, { status: 201 })).value;
     const ids = [first.id, second.id];
-    const health = (secret) => fetch(base + '/health', { headers: { authorization: `Bearer ${secret}` } });
+    const health = (secret) => fetch(base + '/v1/models', { headers: { authorization: `Bearer ${secret}` } });
     await request('/keys/batch', { action: 'disable', ids }, { status: 403, headers: { 'x-csrf-token': '' } });
     await request('/keys/batch', { action: 'reconnect', ids }, { status: 400 });
     await request('/keys/batch', { action: 'delete', ids: [first.id, '../invalid'] }, { status: 400 });
@@ -33,19 +33,15 @@ export async function testBatch({ test, request, jobUntil, completed, store, bas
     const running = (await request('/account-login', { email: 'batch-busy@example.com' }, { status: 202 })).value;
     await jobUntil(running.id, (job) => job.state === 'code');
     const ids = [account, secondAccount];
-    const localKey = (id) => store.runtimeConfig(id)?.localKey;
     const revision = (id) => store.loadPool().accounts.find((row) => row.id === id).revision;
-    const before = await until(() => {
-      const keys = ids.map(localKey);
-      return keys.every(Boolean) && keys;
-    });
     const revisions = ids.map(revision);
     await request('/accounts/batch', { action: 'delete', ids: [] }, { status: 400 });
     const { value: reconnected } = await request('/accounts/batch', { action: 'reconnect', ids: [...ids, running.accountId, cancelled.id] });
     assert.equal(reconnected.succeeded.length, 2);
     assert.deepEqual(new Set(reconnected.failed.map((item) => item.id)), new Set([running.accountId, cancelled.id]));
     assert.deepEqual(ids.map(revision), revisions.map((value) => value + 1));
-    await until(() => ids.every((id, index) => localKey(id) && localKey(id) !== before[index]));
+    assert.ok(ids.every(id => !store.runtimeConfig(id)), 'Capy2api should not start legacy account workers');
+    await until(async () => (await request('/overview')).value.accounts.find(row => row.id === account)?.ready);
     const { value: disabled } = await request('/accounts/batch', { action: 'disable', ids });
     assert.equal(disabled.succeeded.length, 2);
     assert.ok(store.loadPool().accounts.filter((row) => ids.includes(row.id)).every((row) => !row.enabled));
@@ -61,7 +57,7 @@ export async function testBatch({ test, request, jobUntil, completed, store, bas
     const overview = (await request('/overview')).value;
     assert.deepEqual(overview.accounts.map((item) => item.id), [running.accountId]);
     assert.ok(overview.keys.some((item) => item.accountId === null));
-    assert.equal((await fetch(base + '/health', { headers: { authorization: `Bearer ${key.secret}` } })).status, 401);
+    assert.equal((await fetch(base + '/v1/models', { headers: { authorization: `Bearer ${key.secret}` } })).status, 401);
     await jobUntil(running.id, (job) => job.state === 'code');
     await request(`/jobs/${running.id}/cancel`, {});
     await request('/accounts/batch', { action: 'delete', ids: [running.accountId] });

@@ -1,3 +1,4 @@
+import { testConsole } from './console.js';
 import { testMailboxFilter } from './filter.js';
 import { report, writes } from './mock.js';
 import { el, check, tick } from './helpers.js';
@@ -54,6 +55,7 @@ try {
   ]));
   await import('/admin/app.js');
   testTheme();
+  await testConsole();
   await testSettings(writes);
   writes.length = 0;
   await testGroups(writes);

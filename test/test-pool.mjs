@@ -135,12 +135,12 @@ try {
     await admin('/settings', { ...limits, minWarmAccounts: 10, maxWarmAccounts: 30 });
     await until(() => rows().filter(row => row.ready).length === 2);
   });
-  await test('Go 提供模型目录，默认模型与别名透传到实际账号适配器', async () => {
+  await test('Go 提供完整模型 ID，流式与非流式响应保持提供商前缀', async () => {
     const catalog = await fetch(runtimeBase + '/models', { headers: { authorization: `Bearer ${runtimeKey}` } });
     assert.equal(catalog.status, 200);
     const models = (await catalog.json()).data;
-    assert.doesNotMatch(JSON.stringify(models), /deepseek\/deepseek-v4\.1-flash|zai\/glm-5\.3-flash/i);
-    const advertised = models.filter((model) => model.id === 'deepseek-v4.1-flash');
+    assert(models.every((model) => /^[^/]+\/.+/.test(model.id)));
+    const advertised = models.filter((model) => model.id === 'deepseek/deepseek-v4.1-flash-ads');
     assert.equal(advertised.length, 1);
     assert.equal(advertised[0].capy.free, true);
 
@@ -162,17 +162,19 @@ try {
     assert.equal(frames.map((frame) => frame.choices[0]?.delta?.content || '').join(''), '我是deepseek，Capybara 不动');
     assert.equal([...jams.values()].at(-1).modelId, 'deepseek/deepseek-v4.1-flash-ads');
 
-    for (const [model, upstream] of [
-      ['deepseek-v4.1-flash-1017', 'deepseek/deepseek-v4.1-flash-1017'],
-      ['GLM-5.3-flash', 'zai/glm-5.3-flash'],
-    ]) {
+    for (const model of ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017', 'GLM-5.3-flash']) {
+      assert(!models.some((entry) => entry.id === model));
+      const rejected = await requestChat({ model });
+      assert.equal(rejected.status, 400, await rejected.text());
+    }
+    for (const model of ['deepseek/deepseek-v4.1-flash-1017', 'zai/glm-5.3-flash']) {
       assert(models.some((entry) => entry.id === model));
       const plain = await requestChat({ model });
       assert.equal(plain.status, 200);
       const result = await plain.json();
       assert.equal(result.model, model);
       assert.equal(result.capy.servedModel, model);
-      assert.equal([...jams.values()].at(-1).modelId, upstream);
+      assert.equal([...jams.values()].at(-1).modelId, model);
     }
   });
   await test('实时增量按账号和 jam 隔离，断线后仅从 HTTP 补齐余下正文和用量', async () => {

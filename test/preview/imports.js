@@ -21,7 +21,7 @@ export async function testPreview(writes) {
     downloads++;
   });
   const settings = el('mailbox-fields').querySelector('[data-imap-settings]');
-  el('add-button').click();
+  el('managed-add').click();
   check(!el('account-demo') && !el('account-fields').hidden && !el('account-intent').matches(':disabled'), '添加账号直接显示可用表单');
   check(el('account-fields').lastElementChild === el('account-name-label') && !el('account-name').required, '账号备注位于表单末尾且可选');
   check(settings.hidden && !el('mailbox-fields').hidden, '注册时默认隐藏 IMAP 设置');

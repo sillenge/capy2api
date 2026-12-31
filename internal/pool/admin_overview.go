@@ -3,6 +3,8 @@ package pool
 import (
 	"database/sql"
 	"encoding/json"
+
+	gwpool "capy-proxy/internal/gateway/pool"
 )
 
 // Deliberately project account data: no credentials or recent failure payloads
@@ -33,6 +35,34 @@ type accountOverview struct {
 	JobID              any          `json:"jobId,omitempty"`
 	LastLog            any          `json:"lastLog,omitempty"`
 	JobState           any          `json:"jobState,omitempty"`
+}
+
+// Only report classified causes. LastErr may contain private upstream data.
+func gatewayAccountHint(s gwpool.Snapshot) string {
+	offline := s.LastKind == gwpool.FailureOffline.String()
+	if s.Healthy {
+		if offline && !s.DeviceKnown {
+			return "上次对话时设备离线，冷却已结束。请确认绑定设备在线后重试"
+		}
+		return ""
+	}
+	var hint string
+	switch {
+	case s.AuthInvalid:
+		return "凭据失效，请重新登录"
+	case s.DeviceKnown && !s.DeviceOnline:
+		hint = "设备隧道未连接，请检查绑定设备的连接状态"
+	case offline:
+		hint = "上游报告设备离线，请让该账号绑定的设备上线"
+	case s.LastKind == gwpool.FailureRateLimit.String():
+		hint = "上游限流，请稍后重试"
+	default:
+		hint = "网关暂不可用，请检查运行日志"
+	}
+	if s.BreakFor != "" {
+		hint += " · 剩余冷却 " + s.BreakFor
+	}
+	return hint
 }
 
 func (a *admin) overviewAccounts(p *Pool) ([]accountOverview, error) {
@@ -73,6 +103,30 @@ func (a *admin) overviewAccounts(p *Pool) ([]accountOverview, error) {
 				if s.heartbeatErr != "" {
 					row.Heartbeat, row.Error = "unhealthy", s.heartbeatErr
 				}
+			}
+		}
+	}
+	if gw := a.jobs.runtime.gateway; gw != nil {
+		for i := range accounts {
+			row := &accounts[i]
+			row.Dormant, row.Cold = nil, nil
+			if row.Enabled {
+				row.Heartbeat = "unhealthy"
+				row.Error = "未加入网关：请检查登录凭据或重复账号"
+			}
+		}
+		for _, snap := range gw.ManagedStatus() {
+			i, ok := p.routing().position[snap.ManagedID]
+			if !ok {
+				continue
+			}
+			row := &accounts[i]
+			row.Ready = row.Enabled && snap.Healthy
+			row.Active, row.FailScore, row.Error = snap.InFlight, snap.Fails, gatewayAccountHint(snap)
+			if row.Ready {
+				row.Heartbeat = "healthy"
+			} else {
+				row.Heartbeat = "unhealthy"
 			}
 		}
 	}

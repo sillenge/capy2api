@@ -3,6 +3,5 @@
 !bin/
 !bin/capy-proxy
 !start.sh
-!models.json
 !admin/
 !admin/**

@@ -55,7 +55,7 @@ trap 'exit 143' TERM
 # build.sh writes bin/capy-proxy relative to itself. Keep the host binary intact.
 cp -a build.sh cmd internal go.mod go.sum "$work/"
 GOOS=linux "$work/build.sh"
-cp -a Dockerfile .dockerignore start.sh models.json admin "$work/"
+cp -a Dockerfile .dockerignore start.sh admin "$work/"
 docker build -t "$image" "$work"
 echo "已构建镜像：$image"
 [[ ${1:-} != --build-only ]] || exit 0
@@ -64,15 +64,13 @@ built=true
 port=${CAPY_DOCKER_PORT:-8787}
 [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || fail '宿主端口无效'
 data=$(realpath -m -- "${CAPY_RELAY_DATA:-data}")
-config=${CAPY_CONFIG_FILE:-config.json}
+[[ -z ${CAPY_CONFIG_FILE:-} ]] || fail 'Docker 使用持久化的 $CAPY_RELAY_DATA/gateway/config.json，请取消 CAPY_CONFIG_FILE'
 args=(--publish "127.0.0.1:$port:8787" --user "$(id -u):$(id -g)" --stop-timeout 30)
-if [[ -e $config || -n ${CAPY_CONFIG_FILE:-} ]]; then
-    [[ -f $config && -r $config ]] || fail "无法读取配置：$config"
-    # Snapshot configuration outside the image. A rollback retains the old settings.
-    jq -e '.host = "0.0.0.0" | .port = 8787' "$config" > "$work/config.json"
-    chmod 600 "$work/config.json"
-fi
 
+if [[ -n ${CAPY_ADMIN_CONFIG:-} ]]; then
+    [[ -f $CAPY_ADMIN_CONFIG ]] || fail 'CAPY_ADMIN_CONFIG 不是有效配置文件'
+    args+=(--mount "type=bind,src=$(realpath -- "$CAPY_ADMIN_CONFIG"),dst=/app/config.json,readonly")
+fi
 internal_network=${CAPY_DOCKER_INTERNAL_NETWORK:-}
 old=$(docker ps -aq --no-trunc --filter "name=^/$name$")
 if [[ -n $old ]]; then
@@ -90,6 +88,9 @@ else
     if [[ -f $data/pool-runtime.lock ]]; then
         flock -n 8 8<"$data/pool-runtime.lock" || fail '请先停止占用该数据目录的本机服务（./start.sh）'
     fi
+    if [[ -f $data/gateway/gateway.lock ]]; then
+        flock -n 8 8<"$data/gateway/gateway.lock" || fail '请先停止占用该数据目录的本机网关（./start.sh）'
+    fi
     # A legacy capy-proxy:latest image may exist without a container.
     old_id=$(docker image ls -q --no-trunc "$name:latest")
     if [[ -n $old_id ]]; then
@@ -102,14 +103,11 @@ if [[ -n $internal_network ]]; then
     [[ $(docker network inspect -f '{{.Driver}}:{{.Internal}}' -- "$internal_network") == bridge:true ]] || fail '指定网络必须是已存在的内部 bridge 网络'
 fi
 
-if [[ -n $old || -e $data/capy-proxy.sqlite3 ]]; then
+if [[ -e $data/capy-proxy.sqlite3 ]]; then
     [[ -s $data/capy-proxy.sqlite3 && -s $data/mailbox.key ]] || fail '原数据库或 mailbox.key 缺失，拒绝创建空号池'
     args+=(--env CAPY_REQUIRE_CURRENT_DB=1)
-else
-    mkdir -p -m 700 -- "$data"
-    contents=$(ls -A -- "$data")
-    [[ -z $contents ]] || fail '数据目录非空且没有 SQLite 数据库，拒绝自动导入或初始化'
 fi
+mkdir -p -m 700 -- "$data/gateway"
 args+=(--mount "type=bind,src=$data,dst=/app/data")
 
 # Preserve the executable actually being replaced, not the just-built one.
@@ -135,9 +133,6 @@ if [[ -n $source_container ]]; then
 fi
 
 new=$(docker create --name "$image-new" "${args[@]}" "$image")
-if [[ -f $work/config.json ]]; then
-    docker cp -a "$work/config.json" "$new:/app/config.json"
-fi
 if [[ -n $old ]]; then
     swapping=true
     if $was_running; then docker stop -t 30 "$old" >/dev/null; fi

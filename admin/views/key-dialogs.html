@@ -4,7 +4,9 @@
     <label>密钥备注<input id="key-name" placeholder="例如 发给小王" required maxlength="80"></label>
     <label>使用账号<select id="key-account" required></select></label>
     <label id="key-group-label">共享分组<select id="key-group"></select></label>
-    <p class="muted">密钥只能使用该分组内的账号；绑定具体账号时自动使用该账号的分组。</p>
+    <p class="muted" id="scope-help">密钥只能使用所选账号或分组。</p>
+    <label id="native-secret-label" hidden>自定义密钥（选填）<input id="native-secret" type="password" autocomplete="new-password" placeholder="留空自动生成"></label>
+    <label data-gateway hidden>模型白名单（选填）<input id="key-models" placeholder="用逗号分隔，如 deepseek/*, zai/*"></label>
     <div class="form-row"><label>最大并发<input id="key-concurrency" type="number" min="1" step="1" value="2" required></label><label>每分钟请求数<input id="key-rpm" type="number" min="1" step="1" value="60" required></label></div>
     <p id="key-error" class="error" role="alert"></p>
     <div class="dialog-footer"><button type="button" class="secondary" data-close="key-dialog">取消</button><button id="key-submit" type="submit" class="primary">生成密钥</button></div>
@@ -16,7 +18,20 @@
     <div class="dialog-heading"><h2>修改限额</h2><button class="close-button" type="button" data-close="limits-dialog" aria-label="关闭">×</button></div>
     <p id="limits-key-name" class="muted"></p>
     <div class="form-row"><label>最大并发<input id="limit-concurrency" type="number" min="1" step="1" required></label><label>每分钟请求数<input id="limit-rpm" type="number" min="1" step="1" required></label></div>
+    <label data-gateway hidden>模型白名单（留空允许全部可用模型）<input id="limit-models" placeholder="模型 ID 或 provider/*，用逗号分隔"></label>
+    <label id="replace-secret-label" hidden>更换密钥（留空保持不变）<input id="replace-secret" type="password" autocomplete="new-password"></label>
     <p id="limits-error" class="error" role="alert"></p>
     <div class="dialog-footer"><button type="button" class="secondary" data-close="limits-dialog">取消</button><button id="limits-submit" type="submit" class="primary">保存限额</button></div>
+  </form>
+</dialog>
+
+<dialog id="key-group-dialog" aria-labelledby="key-group-title">
+  <form id="key-group-form">
+    <div class="dialog-heading"><h2 id="key-group-title">更改共享密钥分组</h2><button type="button" class="close-button" data-close="key-group-dialog" aria-label="关闭">×</button></div>
+    <p id="key-group-current"></p>
+    <label>目标分组<select id="key-group-target" required></select></label>
+    <p class="muted">密钥字符串、限额和模型白名单保持不变。保存后，所有持有这把密钥的客户端都将改用目标分组，不再使用原分组。</p>
+    <p class="error" role="alert" id="key-group-error"></p>
+    <div class="dialog-footer"><button type="button" class="secondary" data-close="key-group-dialog">取消</button><button class="primary" type="submit" id="key-group-submit">确认更改分组</button></div>
   </form>
 </dialog>

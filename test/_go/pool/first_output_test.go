@@ -53,7 +53,7 @@ func checkFirstOutput(t *testing.T, f *gatewayFixture, want string, release cont
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	body := `{"model":"fixture","messages":[{"role":"user","content":"hello"}],"stream":true}`
+	body := `{"model":"fixture/model","messages":[{"role":"user","content":"hello"}],"stream":true}`
 	req, err := http.NewRequestWithContext(ctx, "POST", f.server.URL+"/v1/chat/completions", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)

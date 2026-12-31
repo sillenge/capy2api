@@ -1,3 +1,4 @@
+import { keys, batchOperation } from './inventory.js';
 import { filteredAccounts } from './account-status.js';
 import { state } from './state.js';
 import { $ } from './ui.js';
@@ -10,7 +11,7 @@ const batches = {
 };
 
 function batchRows(kind) {
-  return kind === 'accounts' ? filteredAccounts() : state.keys;
+  return kind === 'accounts' ? filteredAccounts() : keys();
 }
 
 export function renderBatchControls(kind) {
@@ -31,7 +32,7 @@ export function renderBatchControls(kind) {
   for (const button of document.querySelectorAll(`[data-batch="${kind}"]`)) button.disabled = busy || !selected.size;
   if (kind === 'accounts') {
     const target = $('accounts-move-group');
-    $('accounts-move').disabled = busy || !selected.size || !target.value;
+    $('accounts-move').disabled = busy || !selected.size || !target.value || [...selected].some(id => id.startsWith('direct:'));
     $('accounts-select-group').disabled = busy || !batchRows('accounts').length;
   }
 }
@@ -71,7 +72,7 @@ async function runBatch(kind, operation) {
   renderBatchControls(kind);
   message.textContent = '正在提交批量操作…';
   try {
-    const result = await api(`/${kind}/batch`, { action: operation, ids: records.map((row) => row.id) });
+    const result = await batchOperation(kind, records, operation);
     if (state.csrf !== session) return;
     for (const id of result.succeeded) batch.selected.delete(id);
     const labels = { enable: '已启用', disable: '已停用', delete: '已删除', reconnect: '已提交重连' };
@@ -115,6 +116,12 @@ $('accounts-move').addEventListener('click', async () => {
   const group = $('accounts-move-group').value;
   const records = batchRows('accounts').filter((row) => batch.selected.has(row.id));
   if (batch.busy || !records.length || !group) return;
+  const moved = new Set(records.map(row => row.id));
+  const sources = new Set(records.map(row => row.group));
+  const remaining = new Set(state.accounts.filter(a => !moved.has(a.id)).map(a => a.group));
+  const stranded = state.keys.filter(k => k.enabled && !k.accountId && k.group !== group &&
+    !remaining.has(k.group) && sources.has(k.group));
+  if (stranded.length && !confirm(`移动后将有 ${stranded.length} 把共享密钥所在分组没有账号，暂时无法对话。共享密钥不会自动跟随，可在「访问密钥」中更改分组。继续移动吗？`)) return;
   const session = state.csrf;
   const message = $('accounts-batch-result');
   batch.busy = true;

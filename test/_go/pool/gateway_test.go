@@ -708,7 +708,7 @@ func TestGatewayUsageCapturesMetadataTrailerAfterStreamEOF(t *testing.T) {
 		w.Header().Set(usageTrailer, string(metadata))
 	})
 
-	body := `{"model":"test-model","messages":[{"role":"user","content":"hello"}],"stream":true}`
+	body := `{"model":"fixture/test-model","messages":[{"role":"user","content":"hello"}],"stream":true}`
 	request, err := http.NewRequest(http.MethodPost, f.server.URL+"/v1/chat/completions", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)

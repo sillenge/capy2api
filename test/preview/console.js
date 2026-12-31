@@ -1,0 +1,111 @@
+import { el, check, tick } from './helpers.js';
+import { writes, native, sharedKeys } from './mock.js';
+
+export async function testConsole() {
+  const click = id => el(id).click();
+  const mobile = matchMedia('(max-width: 800px)').matches;
+  const checkWidth = name => check(document.documentElement.scrollWidth <= innerWidth, `${name} 页面超出 ${innerWidth}px`);
+  const navigate = async name => {
+    if (mobile) click('toggle-nav');
+    const tab = document.querySelector(`[data-tab="${name}"]`);
+    check(tab.getClientRects().length, `${name} 导航不可见`);
+    tab.click();
+    await tick();
+    check(!el(`${name}-panel`).hidden && el('nav-shade').hidden, `切换至 ${name}`);
+    checkWidth(name);
+  };
+  await tick();
+  check(!el('home-panel').hidden && el('kpi-requests').textContent === '4' && el('kpi-rate').textContent === '75.0%', '默认仪表盘与成功率');
+  check(el('trend').querySelector('svg title') && el('home-recent').textContent.includes('fixture-model'), '趋势和最近请求');
+  checkWidth('home');
+  click('toggle-nav');
+  if (mobile) {
+    check(!el('nav-shade').hidden, '小屏抽屉');
+    click('nav-shade');
+  } else {
+    check(el('dashboard').classList.contains('compact'), '桌面折叠侧栏');
+    click('toggle-nav');
+  }
+  await navigate('metrics');
+  check(el('metric-body').textContent.includes('fixture-model'), '网关请求明细 ' + el('page-error').textContent);
+  check(el('metric-keys').textContent.includes('fixture-key'), '每把密钥的运行统计');
+  await navigate('archive');
+  check(el('archive-body').textContent.includes('fixture-model'), '归档查询');
+  await navigate('logs');
+  check(el('log-lines').textContent.includes('fixture-log'), '运行日志');
+  await navigate('models');
+  check(el('model-rows').textContent.includes('fixture-model') && !el('policy-fields').disabled, '模型发现');
+  el('allowed-models').value = 'first\nsecond';
+  const { refresh } = await import('/admin/js/overview.js');
+  await refresh();
+  el('policy-form').requestSubmit();
+  await tick();
+  check(writes.at(-1).body.models.allow.join(',') === 'first,second', '轮询不覆盖模型草稿');
+  await navigate('accounts');
+  click('add-button');
+  check(el('direct-dialog').open, '默认打开直连账号对话框');
+  el('direct-method').value = 'email';
+  el('direct-method').dispatchEvent(new Event('change'));
+  el('direct-email').value = 'direct@example.test';
+  click('direct-submit');
+  await tick();
+  check(!el('direct-otp').hidden && el('direct-email').readOnly, '直连登录验证码步骤');
+  el('direct-code').value = '123456';
+  click('direct-submit');
+  await tick();
+  check(!el('direct-dialog').open && el('accounts-body').rows.length === 2, '直连与分组账号在同一张表');
+  el('account-search').value = 'direct@';
+  el('account-search').dispatchEvent(new Event('input'));
+  check(el('accounts-body').rows.length === 1 && el('accounts-body').textContent.includes('直连'), '账号搜索');
+  el('account-search').value = '';
+  click('import-button');
+  el('import-mode').value = 'signup';
+  el('import-mode').dispatchEvent(new Event('change'));
+  el('import-source').value = 'DIRECT@example.test';
+  click('import-submit');
+  check(el('import-error').textContent.includes('均已在号池中'), '批量注册跳过直连账号');
+  el('import-dialog').close();
+  await navigate('keys');
+  click('add-button');
+  check(el('key-account').value === ':direct', '新密钥默认使用直连池');
+  el('key-name').value = 'preview';
+  click('key-submit');
+  await tick();
+  check(el('secret-dialog').open && el('issued-secret').value.startsWith('sk-capy-'), '新直连密钥显示一次');
+  check(el('secret-hint').textContent.includes('仅显示这一次'), '直连密钥提示只显示一次');
+  el('secret-dialog').close();
+  el('keys-body').querySelector('.limit-trigger').click();
+  el('limit-models').value = 'fixture-model';
+  click('limits-submit');
+  await tick();
+  const saved = writes.at(-1).body.keys[0];
+  check(!saved.key && saved.models[0] === 'fixture-model' && el('keys-body').textContent.includes('fixture-model'), '编辑限额不提交原密钥');
+  native.accounts = [];
+  native.keys = [];
+  sharedKeys.push({ id: 'shared', name: '共享测试', group: 'vip', enabled: true, maxConcurrency: 1, rpm: 10 });
+  await refresh();
+  check(el('keys-body').textContent.includes('分组无账号'), '已启用的空分组密钥显示警告');
+  const changeGroup = [...el('keys-body').querySelectorAll('button')].find(button => button.textContent === '更改分组');
+  changeGroup.click();
+  check(el('key-group-dialog').open && !el('key-group-target').value, '不自动选择密钥目标分组');
+  el('key-group-target').value = 'default';
+  click('key-group-submit');
+  await tick();
+  check(!el('key-group-dialog').open && writes.at(-1).body.from === 'vip' && writes.at(-1).body.group === 'default' &&
+    el('keys-body').textContent.includes('1 / 1 可用'), '改组后原密钥显示可用');
+  await navigate('accounts');
+  click('accounts-select-all');
+  el('accounts-move-group').value = 'vip';
+  const confirm = window.confirm;
+  let warning;
+  const count = writes.length;
+  try {
+    window.confirm = message => { warning = message; return false; };
+    click('accounts-move');
+    check(warning?.includes('共享密钥') && writes.length === count, '移动最后一个账号前提示共享密钥将不可用，允许取消');
+  } finally { window.confirm = confirm; }
+  click('accounts-select-all');
+  sharedKeys.length = 0;
+  await refresh();
+  writes.length = 0;
+}

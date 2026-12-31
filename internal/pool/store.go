@@ -23,17 +23,18 @@ type Account struct {
 	LoginError     string   `json:"loginError,omitempty"`
 }
 type Key struct {
-	ID             string `json:"id"`
-	Name           string `json:"name,omitempty"`
-	CreatedAt      string `json:"createdAt,omitempty"`
-	Prefix         string `json:"prefix,omitempty"`
-	SealedSecret   string `json:"sealedSecret,omitempty"`
-	Hash           string `json:"hash"`
-	Enabled        bool   `json:"enabled"`
-	AccountID      string `json:"accountId"`
-	Group          string `json:"group"`
-	MaxConcurrency int    `json:"maxConcurrency"`
-	RPM            int    `json:"rpm"`
+	Models         []string `json:"models,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name,omitempty"`
+	CreatedAt      string   `json:"createdAt,omitempty"`
+	Prefix         string   `json:"prefix,omitempty"`
+	SealedSecret   string   `json:"sealedSecret,omitempty"`
+	Hash           string   `json:"hash"`
+	Enabled        bool     `json:"enabled"`
+	AccountID      string   `json:"accountId"`
+	Group          string   `json:"group"`
+	MaxConcurrency int      `json:"maxConcurrency"`
+	RPM            int      `json:"rpm"`
 }
 
 const defaultHeartbeatInterval = 1800
@@ -247,8 +248,9 @@ func permits(k Key, a Account) bool {
 }
 
 type Store struct {
-	db    *stateDB
-	cache documentCache[*Pool]
+	afterCommit func() error
+	db          *stateDB
+	cache       documentCache[*Pool]
 }
 
 func (s *Store) Load() (*Pool, error) {
@@ -267,7 +269,7 @@ func (s *Store) Edit(edit func(*Pool) error) error {
 }
 
 func (s *Store) editTx(edit func(*Pool, *sql.Tx) error) error {
-	return s.db.write(func(tx *sql.Tx) error {
+	err := s.db.write(func(tx *sql.Tx) error {
 		data, _, err := stateDocument(tx, "", poolDoc)
 		if err != nil {
 			return err
@@ -286,7 +288,7 @@ func (s *Store) editTx(edit func(*Pool, *sql.Tx) error) error {
 		if doc["accounts"], err = mergeRecords(doc["accounts"], p.Accounts, "loginStatus", "loginError"); err != nil {
 			return err
 		}
-		if doc["keys"], err = mergeRecords(doc["keys"], p.Keys); err != nil {
+		if doc["keys"], err = mergeRecords(doc["keys"], p.Keys, "models"); err != nil {
 			return err
 		}
 		doc["heartbeatIntervalSeconds"], _ = json.Marshal(p.HeartbeatIntervalSeconds)
@@ -312,6 +314,10 @@ func (s *Store) editTx(edit func(*Pool, *sql.Tx) error) error {
 		}
 		return putStateJSON(tx, "", poolDoc, next)
 	})
+	if err == nil && s.afterCommit != nil {
+		return s.afterCommit()
+	}
+	return err
 }
 
 func mergeRecords(old json.RawMessage, current any, ownedOptional ...string) (json.RawMessage, error) {

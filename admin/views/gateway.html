@@ -1,0 +1,65 @@
+<section id="home-panel" hidden>
+  <div class="kpi-grid">
+    <button type="button" data-go="accounts"><span class="kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2 M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M16 4q6 3 0 6m1 4q4 1 4 6"/></svg></span><span>可用账号<strong id="kpi-accounts">—</strong><small id="kpi-pool">正在读取</small></span></button>
+    <button type="button" data-go="keys"><span class="kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a6 6 0 1 0 0-5L3 16v5h5v-3h3v-3z M17 7h.01"/></svg></span><span>启用密钥<strong id="kpi-keys">—</strong><small id="kpi-key-total">正在读取</small></span></button>
+    <button type="button" data-go="metrics"><span class="kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18l6-7 4 4 8-10m-7 0h7v7"/></svg></span><span>累计请求<strong id="kpi-requests">—</strong><small id="kpi-inflight">本次运行</small></span></button>
+    <button type="button" data-go="metrics"><span class="kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M8 12l3 3 5-6"/></svg></span><span>成功率<strong id="kpi-rate">—</strong><small id="kpi-latency">暂无请求</small></span></button>
+  </div>
+  <div class="home-split">
+    <section class="console-card"><div class="card-header"><h2>请求趋势</h2><small class="muted">近期样本 · 最近 60 分钟</small></div>
+      <div id="trend" class="trend" role="img" aria-label="每五分钟成功与失败请求数"></div>
+      <div class="chart-legend"><span class="status">成功</span><span class="status wait">失败</span></div>
+    </section>
+    <section class="console-card"><div class="card-header"><h2>网关状态</h2><button type="button" class="text-button" data-go="metrics">查看指标 →</button></div><dl id="gateway-status" class="facts"></dl></section>
+  </div>
+  <section class="console-card"><div class="card-header"><h2>最近请求</h2><button type="button" data-go="archive" class="text-button">请求归档 →</button></div>
+    <div class="table-scroll"><table><thead><tr><th>时间</th><th>模型</th><th>密钥</th><th>结果</th><th>首字</th><th>耗时</th></tr></thead><tbody id="home-recent"></tbody></table></div></section>
+</section>
+<section id="metrics-panel" hidden>
+  <div class="home-split"><section class="console-card"><div class="card-header"><h2>请求表现</h2></div><dl class="facts" id="metric-facts"></dl></section>
+  <section class="console-card"><div class="card-header"><h2>调度与缓存</h2></div><dl class="facts" id="pool-facts"></dl></section></div>
+  <section class="console-card"><div class="card-header"><h2>密钥统计</h2><small>接收与拒绝计数仅适用于直连密钥</small></div>
+    <div class="table-scroll"><table><thead><tr><th>密钥</th><th>接收</th><th>拒绝</th><th>进行中</th><th>已完成</th><th>成功率</th><th>平均耗时</th></tr></thead><tbody id="metric-keys"></tbody></table></div></section>
+  <section class="console-card"><div class="card-header"><h2>请求明细</h2><small>网关最近样本</small></div>
+    <div class="table-scroll"><table><thead><tr><th>时间</th><th>状态</th><th>会话</th><th>模型</th><th>账号</th><th>耗时</th><th>首字 / 正文</th><th>缓存 / 上下文</th><th>字节</th><th>来源</th></tr></thead><tbody id="metric-body"></tbody></table></div></section>
+</section>
+<section id="models-panel" hidden>
+  <div class="home-split"><section class="console-card"><div class="card-header"><h2>免费模型</h2><button class="secondary" id="discover-models" type="button">重新获取</button></div>
+    <p class="muted inset" id="model-message" role="status"></p><div id="model-rows"></div></section>
+    <form id="policy-form" class="console-card inset"><h2>网关模型策略</h2>
+      <fieldset id="policy-fields" class="entry-fields" disabled>
+        <label class="demo-choice"><input type="checkbox" id="free-only">仅提供免费模型</label>
+        <label>手动放行（每行一个，非空覆盖自动发现）<textarea id="allowed-models" rows="5" spellcheck="false"></textarea></label>
+        <label>隐藏模型（每行一个）<textarea id="hidden-models" rows="5" spellcheck="false"></textarea></label>
+        <button class="primary" type="submit">保存策略</button>
+      </fieldset><p id="policy-message" class="error" role="alert"></p>
+    </form></div>
+</section>
+<section id="logs-panel" class="console-card" hidden>
+  <div class="card-header"><h2>实时日志</h2><select id="log-channel" aria-label="日志频道"><option value="">全部频道</option><option value="chat">对话</option><option value="tunnel">隧道</option><option value="sys">系统</option></select></div>
+  <pre id="log-lines" tabindex="0"></pre><p id="log-note" class="muted inset"></p>
+</section>
+<section id="archive-panel" class="console-card" hidden>
+  <form id="archive-form" class="filters inset">
+    <label>请求结果<select name="outcome"><option value="">全部结果</option><option value="success">成功</option><option value="http_error">HTTP 错误</option><option value="stream_error">流错误</option><option value="interrupted">中断</option></select></label>
+    <label>模型<input name="model" placeholder="模型名称"></label><label>账号<input name="account" placeholder="UID 后 8 位"></label><label>来源 IP<input name="client_ip" placeholder="IP 地址"></label>
+    <button type="submit" class="primary">查询</button>
+  </form>
+  <div class="table-scroll"><table><thead><tr><th>时间</th><th>结果</th><th>模型</th><th>账号</th><th>耗时</th><th>来源</th></tr></thead><tbody id="archive-body"></tbody></table></div>
+</section>
+<dialog id="direct-dialog">
+  <form id="direct-form" autocomplete="off">
+    <div class="dialog-heading"><h2>添加直连账号</h2><button type="button" class="close-button" data-close="direct-dialog" aria-label="关闭">×</button></div>
+    <label>接入方式<select id="direct-method"><option value="password">Capy2api · 密码登录</option><option value="email">邮箱验证码</option><option value="paste">粘贴会话凭据</option><option value="local">从服务主机导入（仅 Windows）</option></select></label>
+    <fieldset class="entry-fields" id="direct-fields">
+      <label id="direct-address">账号邮箱<input type="email" id="direct-email" autocomplete="username"></label>
+      <label id="direct-pwd">账号密码<input type="password" id="direct-password" autocomplete="current-password"></label>
+      <label id="direct-otp" hidden>验证码<input id="direct-code" autocomplete="one-time-code"></label>
+      <div id="direct-paste" hidden><label>凭据 JSON<textarea id="direct-json" rows="3" spellcheck="false"></textarea></label>
+        <label>Session ID<input id="direct-session"></label><label>Client JWT<input id="direct-client" type="password" autocomplete="off"></label><label>Device ID（选填）<input id="direct-device"></label></div>
+      <label id="direct-local" hidden>Windows 主机上的桌面端配置目录<input id="direct-path" placeholder="Linux 主机请改用登录或粘贴凭据"></label>
+    </fieldset>
+    <p class="muted">使用已有账号，直连登录不保存密码。如需新注册或指定分组，请使用「注册与分组导入」。</p>
+    <p class="error" id="direct-error" role="alert"></p><div class="dialog-footer"><button class="secondary" type="button" data-close="direct-dialog">取消</button><button id="direct-submit" class="primary" type="submit">登录并添加</button></div>
+  </form>
+</dialog>

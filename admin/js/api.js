@@ -16,7 +16,7 @@ export async function api(route, data) {
   const result = await response.json();
   if (!response.ok) {
     if (response.status === 401 && !['/login', '/setup'].includes(route)) onExpired();
-    throw new Error(result.error || '请求失败，请重试');
+    throw new Error(result.error?.message || result.error || '请求失败，请重试');
   }
   return result;
 }

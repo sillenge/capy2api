@@ -1,7 +1,10 @@
 <section id="accounts-panel" aria-label="账号列表">
+  <p id="device-hint" class="muted" hidden>网关设备隧道未开启。账号可用表示已加入调度，发起对话仍需对应设备在线。</p>
+  <p id="registration-hint" class="muted" hidden>需要注册测试或接码测试？请在<button type="button" id="registration-settings" class="text-button">设置</button>中开启「开发者模式」并保存。</p>
+  <details class="groups-disclosure"><summary>分组管理</summary>
   <section class="table-card group-settings" id="group-settings" aria-labelledby="group-settings-title">
     <h2 id="group-settings-title">账号分组</h2>
-    <p class="muted">每个账号必须属于一个分组。删除分组时，可以选择把其中的账号移动到另一个分组，或连同账号一起删除；密钥只能使用自身分组内的账号。</p>
+    <p class="muted">注册和批量导入的账号可分组；Capy2api 直连账号使用独立的默认池。删除分组时，可以选择把其中的账号移动到另一个分组，或连同账号一起删除；密钥只能使用自身分组内的账号。更改默认分组不会迁移已有共享密钥。</p>
     <div class="form-row group-add-row">
       <label>新分组名称<input id="group-name" maxlength="48" placeholder="例如 vip" autocomplete="off"></label>
       <button type="button" id="group-add" class="secondary">新建分组</button>
@@ -9,7 +12,10 @@
     <ul id="group-list" class="group-list"></ul>
     <p id="group-error" class="error" role="alert"></p>
   </section>
+  </details>
   <div class="accounts-toolbar">
+    <input type="search" id="account-search" aria-label="搜索账号" placeholder="搜索邮箱或账号名称">
+    <button id="test-all" class="secondary" type="button" hidden>测试可见账号</button>
     <p id="accounts-summary" class="muted"></p>
     <label class="filter-control">分组
       <select id="account-group-filter" aria-label="按账号分组筛选"><option value="all">全部分组</option></select>
@@ -45,7 +51,7 @@
   <div class="table-card"><div class="table-scroll"><table>
     <thead><tr><th class="select-cell" scope="col"><input id="accounts-select-all" type="checkbox" aria-label="全选当前显示的账号" disabled></th><th>账号</th><th>状态</th><th>使用中</th><th class="actions-heading">操作</th></tr></thead>
     <tbody id="accounts-body"></tbody>
-  </table></div><div id="accounts-empty" class="empty" hidden><h2>添加第一个账号</h2><p>输入邮箱并验证登录后，就能为它生成访问密钥。</p><button id="empty-add-account" class="primary" type="button">添加账号</button></div><div id="accounts-filter-empty" class="empty" hidden><h2>没有匹配的账号</h2><p>换一个状态筛选条件试试。</p></div></div>
+  </table></div><div id="accounts-empty" class="empty" hidden><h2>添加第一个账号</h2><p>输入邮箱并验证登录后，就能为它生成访问密钥。</p><button id="empty-add-account" class="primary" type="button">注册 / 分组导入</button></div><div id="accounts-filter-empty" class="empty" hidden><h2>没有匹配的账号</h2><p>换一个状态筛选条件试试。</p></div></div>
   <section id="pools-panel" class="jobs-panel" hidden aria-label="批量运行预览">
     <h2>批量运行预览</h2>
     <p id="pools-summary" class="muted"></p>

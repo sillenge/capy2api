@@ -21,6 +21,9 @@ export function showAuth(setup) {
   stopRefresh();
   stopJobPoll();
   state.csrf = '';
+  state.native = { accounts: [], keys: [] };
+  $('log-lines').textContent = '';
+  $('billing-body').replaceChildren();
   state.job = null;
   $('dashboard').hidden = true;
   $('auth').hidden = false;
@@ -47,6 +50,7 @@ export async function enter(session) {
   $('auth').hidden = true;
   $('dashboard').hidden = false;
   await Promise.all([refresh(), restoreInboxes()]);
+  if (state.capy2api && state.csrf) setTab('home');
   const pending = sessionStorage.getItem('capy-login-job');
   if (pending) {
     try {

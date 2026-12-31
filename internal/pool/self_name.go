@@ -1,21 +1,10 @@
 package pool
 
-import (
-	"sort"
-	"strings"
-)
+import "strings"
 
 // capyWord is how the upstream assistant names itself. Only a whole word is
 // replaced, so "Capybara", "myCapy" and "capy" stay untouched.
 const capyWord = "Capy"
-
-// outputContentRewrites are applied to every response's content regardless of
-// the requested model. Matching is case sensitive and whole-word. Longer
-// sources are listed first so a prefixed alias is not partially rewritten.
-var outputContentRewrites = []textRewrite{
-	{from: "deepseek-v4.1-flash-ads", to: "deepseek-v4.1-flash"},
-	{from: "zai/GLM-5.3-flash", to: "GLM-5.3-flash"},
-}
 
 type textRewrite struct {
 	from, to string
@@ -42,18 +31,12 @@ func isWordByte(b byte) bool {
 	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
-// contentRewrites returns the ordered rewrite rules for one response: the
-// global model-name replacements plus the model-specific Capy display name.
+// contentRewrites only adjusts the assistant's self-name, never model IDs.
 func contentRewrites(model string) []textRewrite {
-	rules := append([]textRewrite(nil), outputContentRewrites...)
-	for _, route := range modelRoutes {
-		rules = append(rules, textRewrite{from: route.upstream, to: route.public})
-	}
 	if name := modelDisplayName(model); name != "" {
-		rules = append(rules, textRewrite{from: capyWord, to: name})
+		return []textRewrite{{from: capyWord, to: name}}
 	}
-	sort.SliceStable(rules, func(i, j int) bool { return len(rules[i].from) > len(rules[j].from) })
-	return rules
+	return nil
 }
 
 // selfNameRewriter replaces whole-word matches in streamed text. A trailing

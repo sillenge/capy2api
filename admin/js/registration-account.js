@@ -1,4 +1,4 @@
-import { state } from './state.js';
+import { accounts } from './inventory.js';
 import { savedMailboxes } from './mailbox/profiles.js';
 import { validSignupEmail, randomSignupPassword } from './signup-fields.js';
 import { $ } from './ui.js';
@@ -6,12 +6,12 @@ import { $ } from './ui.js';
 // Registration can use every saved Outlook mailbox; no per-mailbox connection
 // or authorization step is required.
 function availableMailboxes() {
-  const accounts = new Set(state.accounts.filter(account => !account.signupPlaceholder).map(account => account.email?.toLowerCase()));
+  const existing = new Set(accounts().filter(account => !account.signupPlaceholder).map(account => account.email?.toLowerCase()));
   const boxes = new Map();
   for (const { user, hasRefreshToken } of savedMailboxes.values()) {
     const key = user.toLowerCase();
     if (boxes.has(key)) continue;
-    const reason = accounts.has(key) ? '已在号池中'
+    const reason = existing.has(key) ? '已在号池中'
       : !hasRefreshToken ? '未保存 Outlook 令牌'
       : validSignupEmail(user) ? '' : '邮箱格式不符合注册要求';
     boxes.set(key, { user, reason });

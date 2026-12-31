@@ -23,7 +23,7 @@ func newAccountSSE(w http.ResponseWriter, id string, created int64, model string
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(200)
-	s := &accountSSE{w: w, id: id, created: created, model: publicModelID(model), rewriter: newSelfNameRewriter(model)}
+	s := &accountSSE{w: w, id: id, created: created, model: model, rewriter: newSelfNameRewriter(model)}
 	s.chunk(map[string]any{"role": "assistant", "content": ""}, "")
 	return s
 }

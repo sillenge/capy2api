@@ -37,6 +37,8 @@ var adminScripts = []string{
 	"js/auth.js",
 	"js/batch.js",
 	"js/groups.js",
+	"js/gateway.js",
+	"js/inventory.js",
 	"js/job-history.js",
 	"js/job-progress.js",
 	"js/jobs.js",

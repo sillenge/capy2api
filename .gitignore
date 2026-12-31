@@ -31,3 +31,5 @@ tmp/
 
 # Docker deployment binary backups
 /backups/
+
+auths/

@@ -40,20 +40,10 @@ func TestRewriteSelfName(t *testing.T) {
 		{"CAPY", "deepseek/deepseek-v4-pro", "CAPY"},
 		// Models outside the three families keep the upstream wording.
 		{"我是Capy", "openai/gpt-5.5", "我是Capy"},
-		// Model aliases are replaced for every response model, longest first.
-		{"模型 deepseek/deepseek-v4.1-flash-ads 可用", "openai/gpt-5.5", "模型 deepseek-v4.1-flash 可用"},
-		{"deepseek-v4.1-flash-ads", "particle/particle-1", "deepseek-v4.1-flash"},
-		{"zai/GLM-5.3-flash", "openai/gpt-5.5", "GLM-5.3-flash"},
-		{"我是Capy，模型 zai/GLM-5.3-flash", "deepseek/deepseek-v4.1-flash-1017", "我是deepseek，模型 GLM-5.3-flash"},
-		// Alias matching is whole-word and case sensitive.
-		{"xdeepseek-v4.1-flash-ads", "openai/gpt-5.5", "xdeepseek-v4.1-flash-ads"},
-		{"deepseek-v4.1-flash-ads2", "openai/gpt-5.5", "deepseek-v4.1-flash-ads2"},
-		{"deepseek-v4.1-flash-ads_x", "openai/gpt-5.5", "deepseek-v4.1-flash-ads_x"},
-		{"deepseek/DEEPSEEK-v4.1-flash-ads", "openai/gpt-5.5", "deepseek/DEEPSEEK-v4.1-flash-ads"},
-		{"zai/glm-5.3-flash", "openai/gpt-5.5", "GLM-5.3-flash"},
-		{"ZAI/GLM-5.3-flash", "openai/gpt-5.5", "ZAI/GLM-5.3-flash"},
-		{"GLM-5.3-flash", "openai/gpt-5.5", "GLM-5.3-flash"},
-		{"zai/GLM-5.3-flash更多", "openai/gpt-5.5", "GLM-5.3-flash更多"},
+		// Model IDs retain their original spelling, even in rewritten content.
+		{"模型 deepseek/deepseek-v4.1-flash-ads 可用", "openai/gpt-5.5", "模型 deepseek/deepseek-v4.1-flash-ads 可用"},
+		{"我是Capy，模型 zai/GLM-5.3-flash", flash1017, "我是deepseek，模型 zai/GLM-5.3-flash"},
+		{"zai/glm-5.3-flash", "openai/gpt-5.5", "zai/glm-5.3-flash"},
 	} {
 		if got := rewriteSelfName(tc.text, tc.model); got != tc.want {
 			t.Errorf("rewriteSelfName(%q, %q) = %q, want %q", tc.text, tc.model, got, tc.want)
@@ -104,7 +94,7 @@ func TestSelfNameRewriterHoldsBackPartialMatch(t *testing.T) {
 		t.Fatalf("trailing word should be replaced on flush, got %q", got)
 	}
 
-	// Unmapped models pass Capy through, while global aliases still apply.
+	// Unmapped models pass Capy through.
 	r = newSelfNameRewriter("openai/gpt-5.5")
 	if got := r.push("我是Capy"); got != "我是Capy" {
 		t.Fatalf("unmapped model must not rewrite Capy: %q", got)
@@ -113,15 +103,15 @@ func TestSelfNameRewriterHoldsBackPartialMatch(t *testing.T) {
 		t.Fatalf("unmapped model must not hold text: %q", got)
 	}
 
-	// Model aliases are rewritten even when split across deltas.
+	// Model IDs stay intact even when split across deltas.
 	r = newSelfNameRewriter("openai/gpt-5.5")
 	out.Reset()
 	for _, delta := range []string{"模型 deepseek/deep", "seek-v4.1-flash-ads 和 zai/GLM-", "5.3-flash，以及 deepseek-v4.1-flash-ads2"} {
 		out.WriteString(r.push(delta))
 	}
 	out.WriteString(r.flush())
-	if got := out.String(); got != "模型 deepseek-v4.1-flash 和 GLM-5.3-flash，以及 deepseek-v4.1-flash-ads2" {
-		t.Fatalf("streamed alias rewrite = %q", got)
+	if got := out.String(); got != "模型 deepseek/deepseek-v4.1-flash-ads 和 zai/GLM-5.3-flash，以及 deepseek-v4.1-flash-ads2" {
+		t.Fatalf("streamed model text = %q", got)
 	}
 }
 

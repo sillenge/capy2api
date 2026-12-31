@@ -1,0 +1,265 @@
+// Package server exposes the OpenAI-compatible surface backed by Capy.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"capy-proxy/internal/gateway/capyauth"
+	"capy-proxy/internal/gateway/config"
+	"capy-proxy/internal/gateway/devicetunnel"
+	"capy-proxy/internal/gateway/pool"
+	"capy-proxy/internal/gateway/publicapi"
+	"capy-proxy/internal/gateway/realtime"
+	"capy-proxy/internal/gateway/reqlog"
+	"capy-proxy/internal/gateway/upstream"
+)
+
+// Server wires the HTTP handlers.
+type Server struct {
+	managedUsage func(ManagedUsage)
+	persisters   sync.WaitGroup
+	cfg          *config.Config
+	pool         *pool.Pool
+	auth         *capyauth.Manager
+	client       *upstream.Client
+	sess         *sessionStore
+	responses    *responseStore
+	models       *modelCache
+	keys         *keyGate
+
+	// reqLog collects per-request metrics. Optional: nil disables tracing.
+	reqLog  *reqlog.Recorder
+	tunnels *devicetunnel.Manager
+
+	createdAt time.Time
+	rotations atomic.Uint64
+
+	// Streaming diagnostics: source divergence during prefix merge and turns
+	// whose visible content arrived as a single block.
+	streamDivergences  atomic.Uint64
+	streamSingleBlocks atomic.Uint64
+
+	// Realtime diagnostics. Slow drops are counted process-wide via a hub
+	// callback so the counter never decreases when a hub is recreated.
+	realtimeSlowDrops         atomic.Uint64
+	realtimeResubscribes      atomic.Uint64
+	realtimeSubscribeRetries  atomic.Uint64
+	realtimeSubscribeTimeouts atomic.Uint64
+	realtimeUnsubscribes      atomic.Uint64
+	realtimeUnsubscribeErrors atomic.Uint64
+	realtimeLimitRejects      atomic.Uint64
+	invalidToolCalls          atomic.Uint64
+	cacheCollectorDrops       atomic.Uint64
+
+	// Model refresh single-flight state.
+	refreshMu  sync.Mutex
+	refreshing bool
+	refreshCh  chan struct{}
+	refreshErr error
+
+	// Public API clients are cached per org API key so their HTTP transport
+	// (and TLS connections through the proxy) survives across requests.
+	pubMu      sync.Mutex
+	pubClients map[string]*pubClientEntry
+
+	// cacheMu guards asynchronous prompt-cache/context aggregates fed by the
+	// post-turn collector.
+	cacheMu           sync.Mutex
+	cache             cacheAggregator
+	cacheCollectorSem chan struct{}
+
+	// Persistent realtime hubs, one per account, shared across requests.
+	rtMu   sync.Mutex
+	rtHubs map[string]*realtime.Hub
+
+	// Prewarmed blank jams (disabled unless upstream.prewarm_jams > 0).
+	pwMu       sync.Mutex
+	pwJams     map[string][]prewarmJam
+	pwCreating map[string]bool
+	pwSeen     map[string]bool
+}
+
+// New builds a Server.
+func New(cfg *config.Config, p *pool.Pool, auth *capyauth.Manager, client *upstream.Client) *Server {
+	s := &Server{
+		cfg:               cfg,
+		pool:              p,
+		auth:              auth,
+		client:            client,
+		sess:              newSessionStore(cfg.Pool.StickyTTL.Std(), cfg.Pool.SessionMax),
+		responses:         newResponseStore(cfg.Pool.StickyTTL.Std(), cfg.Pool.SessionMax*2),
+		models:            newModelCache(modelCacheTTL),
+		keys:              newKeyGate(cfg),
+		pubClients:        map[string]*pubClientEntry{},
+		rtHubs:            map[string]*realtime.Hub{},
+		pwJams:            map[string][]prewarmJam{},
+		pwCreating:        map[string]bool{},
+		pwSeen:            map[string]bool{},
+		createdAt:         time.Now(),
+		cacheCollectorSem: make(chan struct{}, maxCacheCollectors),
+	}
+	if cfg.Pool.SessionPersist && cfg.DataDir != "" {
+		s.sess.SetPersistPath(filepath.Join(cfg.DataDir, "sessions.json"))
+		s.responses.SetPersistPath(filepath.Join(cfg.DataDir, "responses.json"))
+	}
+	return s
+}
+
+// pubClientEntry tracks a cached public API client with its last-use time for
+// TTL eviction and transport cleanup.
+type pubClientEntry struct {
+	client   *publicapi.Client
+	apiKey   string
+	lastUsed time.Time
+}
+
+// SetRequestLog attaches the request recorder. Must be called before Routes.
+func (s *Server) SetRequestLog(r *reqlog.Recorder) { s.reqLog = r }
+
+// SetTunnels attaches the tunnel manager for stats reporting.
+func (s *Server) SetTunnels(m *devicetunnel.Manager) { s.tunnels = m }
+
+// Start launches background maintenance: session sweeping and model refresh.
+// It returns immediately.
+func (s *Server) Start(ctx context.Context) {
+	go s.sess.RunSweeper(ctx)
+	for _, persist := range []func(context.Context){s.sess.RunPersister, s.responses.RunPersister} {
+		s.persisters.Add(1)
+		go func() {
+			defer s.persisters.Done()
+			persist(ctx)
+		}()
+	}
+	go s.runModelRefresher(ctx)
+	go s.runTokenWarmer(ctx)
+	go func() {
+		<-ctx.Done()
+		s.rtMu.Lock()
+		hubs := make([]*realtime.Hub, 0, len(s.rtHubs))
+		for _, h := range s.rtHubs {
+			hubs = append(hubs, h)
+		}
+		s.rtHubs = map[string]*realtime.Hub{}
+		s.rtMu.Unlock()
+		for _, h := range hubs {
+			h.Close()
+		}
+	}()
+}
+
+// WaitForPersistence waits for both final snapshots after the Start context
+// is cancelled. Call after draining HTTP requests and before releasing the lock.
+func (s *Server) WaitForPersistence() { s.persisters.Wait() }
+
+// Routes registers handlers on mux.
+func (s *Server) Routes(mux *http.ServeMux) {
+	// Someone who opens the bare hostname should land somewhere useful rather
+	// than on a 404; the password admin is the primary management UI.
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin", http.StatusFound)
+	})
+	mux.HandleFunc("GET /v1", handleAPIIndex)
+	mux.HandleFunc("GET /v1/{$}", handleAPIIndex)
+	mux.HandleFunc("POST /v1/chat/completions", s.recordChatRequest(s.keyGuard(s.handleChat)))
+	mux.HandleFunc("POST /v1/messages", s.recordChatRequest(s.keyGuardWith(writeAnthropicErr, s.handleAnthropicMessages)))
+	mux.HandleFunc("POST /v1/messages/count_tokens", s.keyGuardWith(writeAnthropicErr, s.handleAnthropicCountTokens))
+	mux.HandleFunc("POST /v1/responses", s.recordChatRequest(s.keyGuard(s.handleResponses)))
+	mux.HandleFunc("POST /responses", s.recordChatRequest(s.keyGuard(s.handleResponses)))
+	mux.HandleFunc("GET /v1/models", s.handleModels)
+	mux.HandleFunc("GET /v1/models/{model...}", s.handleModelByID)
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /readyz", s.handleReadyz)
+	mux.HandleFunc("GET /status", s.handleStatus)
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
+}
+
+func handleAPIIndex(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"service":  "Capy-Proxy",
+		"base_url": "/v1",
+		"message":  "这是客户端 API 基址。此页面仅提供说明，不验证密钥。调用以下接口时请携带 API 密钥。",
+		"endpoints": []string{
+			"GET /v1/models",
+			"POST /v1/chat/completions",
+			"POST /v1/responses",
+			"POST /v1/messages",
+			"POST /v1/messages/count_tokens",
+		},
+	})
+}
+
+// keyGuard authenticates the caller, applies per-key rate/concurrency limits,
+// and puts the identity on the request context. Registered only around the
+// chat endpoint; the other admin endpoints call authorize directly.
+func (s *Server) keyGuard(next http.HandlerFunc) http.HandlerFunc {
+	return s.keyGuardWith(writeErr, next)
+}
+
+// keyGuardWith is keyGuard with a protocol-specific error writer so a client
+// speaking Anthropic Messages does not receive an OpenAI-shaped auth error.
+func (s *Server) keyGuardWith(emitErr func(http.ResponseWriter, int, string, string), next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := s.keys.authenticate(r)
+		if !ok {
+			if tr := traceFrom(r.Context()); tr != nil {
+				tr.setError("invalid_api_key")
+			}
+			emitErr(w, http.StatusUnauthorized, "invalid_api_key", "invalid api key")
+			return
+		}
+		if id.managed != nil {
+			if tr := traceFrom(r.Context()); tr != nil {
+				tr.mu.Lock()
+				tr.managed.KeyID = id.managed.ID
+				tr.mu.Unlock()
+			}
+		}
+		if id.state != nil {
+			ok, code, retry := id.state.admit(time.Now())
+			if !ok {
+				if retry > 0 {
+					w.Header().Set("Retry-After", strconv.Itoa(retry))
+				}
+				if tr := traceFrom(r.Context()); tr != nil {
+					tr.setError(code)
+					tr.setKey(id.name)
+				}
+				emitErr(w, http.StatusTooManyRequests, code,
+					"api key limit exceeded; retry after "+strconv.Itoa(retry)+"s")
+				return
+			}
+			defer id.state.release()
+		}
+		if tr := traceFrom(r.Context()); tr != nil {
+			tr.setKey(id.name)
+		}
+		ctx := context.WithValue(r.Context(), keyCtxKey{}, id)
+		if id.managed != nil {
+			ctx = pool.WithAccess(ctx, id.managed.Access)
+		}
+		next(w, r.WithContext(ctx))
+	}
+}
+
+func (s *Server) modelsCreated() int64 {
+	return s.createdAt.Unix()
+}
+
+// authorize accepts the legacy key or any enabled named key (no limits).
+func (s *Server) authorize(r *http.Request) bool {
+	_, ok := s.keys.authenticate(r)
+	return ok
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
